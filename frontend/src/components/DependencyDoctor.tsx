@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { checkRegistries } from "../api";
+import { askGroq, checkRegistries } from "../api";
 import type { DoctorReport, Session } from "../types";
 
 type Props = {
@@ -7,6 +7,51 @@ type Props = {
   sessionId: string;
   onResult: (result: Session) => void;
 };
+
+type Finding = DoctorReport["issues"][number];
+
+function ConflictAdvice({ sessionId, index, issue }: { sessionId: string; index: number; issue: Finding }) {
+  const [answer, setAnswer] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [open, setOpen] = useState(false);
+
+  async function ask() {
+    if (answer) {
+      setOpen(!open);
+      return;
+    }
+    setLoading(true);
+    setError("");
+    try {
+      setAnswer(await askGroq(sessionId, index, issue));
+      setOpen(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not reach Scout. Try again.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div className="mt-3 text-sm">
+      <button type="button" className="btn-ghost" onClick={ask} disabled={loading}
+        aria-expanded={open} aria-controls={"groq-advice-" + index}>
+        {loading ? "Asking Groq…" : answer ? (open ? "Hide Groq answer" : "Show Groq answer")
+          : error ? "Retry Groq" : issue.severity === "conflict" ? "Ask Groq how to resolve this conflict" : "Ask Groq about this finding"}
+      </button>
+      {!answer && <p className="mt-1 text-xs text-ink-600">Shares this finding’s package details, evidence, suggested fix and runtime with Groq.</p>}
+      {error && <p className="mt-2 text-rust" role="alert">{error}</p>}
+      <div id={"groq-advice-" + index} aria-live="polite">
+        {open && <div className="mt-3 border-l-2 border-sea bg-sea/5 p-4">
+          <h4 className="font-semibold text-sea">Groq guidance · {issue.package}</h4>
+          <p className="mt-2 whitespace-pre-wrap leading-relaxed">{answer}</p>
+          <p className="mt-3 text-xs text-ink-600">Verify the advice before making changes. Scout hasn’t run any commands.</p>
+        </div>}
+      </div>
+    </div>
+  );
+}
 
 export default function DependencyDoctor({ report, sessionId, onResult }: Props) {
   const [busy, setBusy] = useState(false);
@@ -39,7 +84,7 @@ export default function DependencyDoctor({ report, sessionId, onResult }: Props)
       </p>
       <div className="mt-4 max-h-[32rem] space-y-4 overflow-y-auto [overflow-wrap:anywhere]">
         {report.issues.map((issue, i) => (
-          <article key={i} className="border-t border-[#d0d7e0] pt-4">
+          <article key={JSON.stringify([i, issue])} className="border-t border-[#d0d7e0] pt-4">
             <p className="font-mono text-xs text-ink-600">{issue.ecosystem} · {issue.root}</p>
             <h3 className={issue.severity === "conflict" ? "font-semibold text-rust" : "font-semibold text-pollen"}>
               {issue.package} · {issue.title}
@@ -48,6 +93,7 @@ export default function DependencyDoctor({ report, sessionId, onResult }: Props)
               {issue.evidence.map((line, index) => <li key={index}>{line}</li>)}
             </ul>
             <p className="text-sm text-ink-800"><strong>Suggested fix</strong> · {issue.fix}</p>
+            <ConflictAdvice sessionId={sessionId} index={i} issue={issue} />
           </article>
         ))}
       </div>

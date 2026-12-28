@@ -287,3 +287,13 @@ export async function checkRegistries(sessionId: string): Promise<Session> {
   if (!res.ok) throw new Error(await parseError(res));
   return res.json();
 }
+
+export async function askGroq(sessionId: string, index: number, issue: import("./types").DoctorReport["issues"][number]): Promise<string> {
+  const res = await fetch(`${API_BASE}/sessions/${sessionId}/doctor/resolve/${index}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(issue),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  return (await res.json()).answer;
+}

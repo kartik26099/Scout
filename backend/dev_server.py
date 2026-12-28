@@ -226,6 +226,27 @@ def check_registries(session_id: str) -> dict:
     return session.to_public_dict()
 
 
+@app.post("/sessions/{session_id}/doctor/resolve/{index}")
+def resolve_conflict(session_id: str, index: int, finding: dict) -> dict:
+    from shared import bedrock, doctor
+
+    session = get_session(session_id)
+    if not session:
+        raise HTTPException(404, "Session not found")
+    issues = (session.doctor or {}).get("issues", [])
+    if (session.status != "complete" or not 0 <= index < len(issues)
+            or issues[index] != finding):
+        raise HTTPException(409, "This finding changed. Refresh the scan and ask again.")
+    if not os.environ.get("GROQ_API_KEY", "").strip():
+        raise HTTPException(503, "Set GROQ_API_KEY on the Scout backend to ask Groq.")
+    issue = issues[index]
+    runtime = doctor.runtime(session.fingerprint, issue["ecosystem"]) if session.fingerprint else None
+    answer = bedrock.groq_conflict_advice(issue, runtime)
+    if not answer:
+        raise HTTPException(502, "Groq could not provide a complete answer. Retry later or use the suggested fix.")
+    return {"answer": answer.strip()}
+
+
 @app.get("/sessions/{session_id}")
 def read_session(session_id: str) -> dict:
     session = get_session(session_id)
