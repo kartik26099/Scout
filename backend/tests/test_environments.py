@@ -103,7 +103,9 @@ def test_github_destination_stays_separate(tmp_path, monkeypatch):
                                               "environments":scan(folder, saved)}, store)
     result = store.get(saved.session_id)
     assert result.environments["items"][0]["comparisons"][0]["matched"] == 1
-    assert result.score.percent == 81 and result.fingerprint.python == "3.9.0"
+    assert result.fingerprint.python == "3.9.0"
+    assert result.score.engine == "measured"
+    assert result.environments["items"][0]["comparisons"][0]["readiness"] == result.score.percent
 
 
 def test_inventory_ranks_environments_and_filters_packages(tmp_path, monkeypatch):

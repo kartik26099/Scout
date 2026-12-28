@@ -5,6 +5,7 @@ import json
 import re
 import tomllib
 from collections import defaultdict
+from dataclasses import replace
 from pathlib import PurePosixPath
 
 import nodesemver
@@ -172,12 +173,16 @@ def active(edge, fp, extras=()):
     return any(Marker(marker).evaluate({**values, "extra":extra}) for extra in extras or [""])
 
 
-def analyze(plan, fp, registry=None):
+def analyze(plan, fp, registry=None, *, versions=None):
+    machine = fp
     notes = set(plan["notes"])
     issues, links = [], []
     checked = 0
     for project in plan["projects"]:
         eco, root = project["ecosystem"], project["root"]
+        field = "python" if eco == "python" else "node"
+        fp = (replace(machine, **{field:versions[eco,root]})
+              if versions and (eco,root) in versions else machine)
         groups = defaultdict(list)
         def issue(name, title, evidence, fix, hard=True):
             issues.append(dict(package=name, root=root, ecosystem=eco, title=title,
@@ -297,11 +302,9 @@ def analyze(plan, fp, registry=None):
 
 
 def apply_report(session, report):
-    # Restore the original score before applying a repeat registry lookup.
+    # Replace prior diagnostics. Readiness is calculated after this report.
     score = session.score
     if score and session.doctor_plan is not None:
-        original = session.doctor_plan.setdefault("baseline", {"percent": score.percent, "summary": score.summary})
-        score.percent, score.summary = original["percent"], original["summary"]
         score.blockers = [b for b in score.blockers if b.id != "dependency-conflict"]
     session.doctor = report
     preview = session.crash_preview
@@ -323,8 +326,6 @@ def apply_report(session, report):
                                      detail=first["title"], fix=first["fix"]))
         _renumber(preview)
         preview["summary"] = "Resolve the dependency conflicts before installing or starting the app."
-    score.percent = min(score.percent, 72)
-    score.summary = f"{score.percent}% ready — Dependency Doctor found {count} blocking conflict(s)."
     score.blockers.insert(0, Blocker("dependency-conflict", "Resolve dependency conflicts", "critical",
                                     f"{count} conflicting requirements or locked versions.",
                                     "Review the constraints and suggested changes in Dependency Doctor."))

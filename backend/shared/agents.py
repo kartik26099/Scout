@@ -111,36 +111,8 @@ def score_machine(
     ins: InstallResult | None,
     bt: BootResult | None,
 ) -> Score:
-    """Heuristic baseline, then LLM ScoreAgent explains what this PC is missing."""
-    baseline = compute_score(req, fp, ins, bt, polish=False)
-    if req and req.toolchains and req.runtime not in ("python", "node"):
-        return baseline  # New toolchains have no installation or boot proof yet.
-    data = bedrock.invoke_json(
-        system=SCORE_AGENT_SYSTEM,
-        user=(
-            "TASK: Compare THIS LAPTOP to THIS REPO. List software to install first.\n\n"
-            "Repository requirements:\n"
-            f"{json.dumps(to_dict(req) if req else {}, indent=2, default=str)}\n\n"
-            "This laptop fingerprint (NOT the cloud host):\n"
-            f"{json.dumps(to_dict(fp) if fp else {}, indent=2, default=str)}\n\n"
-            "Install result:\n"
-            f"{json.dumps(to_dict(ins) if ins else {}, indent=2, default=str)}\n\n"
-            "Boot result:\n"
-            f"{json.dumps(to_dict(bt) if bt else {}, indent=2, default=str)}\n\n"
-            "Heuristic baseline (keep real software gaps; rewrite vague env spam):\n"
-            f"{json.dumps(to_dict(baseline), indent=2, default=str)}"
-        ),
-    )
-    scored = apply_score_llm(baseline, data, req, fp, ins, bt)
-    audited = audit_score(scored, req, fp)
-    if req and req.toolchains:
-        # An analyst cannot erase a measured secondary compiler gap.
-        measured = [b for b in baseline.blockers if b.id.startswith("toolchain-")]
-        if measured:
-            audited.blockers = measured + [b for b in audited.blockers if not b.id.startswith("toolchain-")]
-            audited.percent = baseline.percent
-            audited.summary = baseline.summary
-    return audited
+    """Generate machine blockers. The session scorer combines these with inventory evidence."""
+    return compute_score(req, fp, ins, bt, polish=False)
 
 
 def apply_score_llm(

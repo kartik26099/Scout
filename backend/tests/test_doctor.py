@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from shared import doctor, doctor_registry, service
+from shared import doctor, doctor_registry, service, readiness
 from shared.models import Fingerprint, Score, Session
 from shared.store import FileStore
 
@@ -96,11 +96,15 @@ def test_registry_failure_is_partial(monkeypatch):
 
 
 def test_score_recheck():
-    session = Session("sid","url","complete",score=Score(percent=95), doctor_plan={})
+    session = Session("sid","url","complete",score=Score(), doctor_plan=doctor.graph(npm()), fingerprint=FP)
     doctor.apply_report(session, scan(npm()))
-    assert session.score.percent == 72
+    readiness.calculate(session)
+    conflict = session.score.percent
+    assert session.score.status == "Blocked"
+    assert next(p for p in session.score.breakdown if p["label"] == "Conflicts")["points"] == 7
     doctor.apply_report(session, scan(npm(peer="*")))
-    assert session.score.percent == 95 and not session.score.blockers
+    readiness.calculate(session)
+    assert session.score.percent > conflict and not session.score.blockers
 
 
 def test_service_persistence_and_api(tmp_path,monkeypatch):
@@ -118,7 +122,7 @@ def test_service_persistence_and_api(tmp_path,monkeypatch):
     session = service.create_local_session("test", files=files, store=store)
     result = service.ingest_results(session.session_id,{"fingerprint":{"os":"Windows","node":"20.0.0"}},store)
     assert result.doctor["issues"]
-    assert result.score.percent <= 72
+    assert result.score.status == "Blocked" and result.score.engine == "measured"
     assert "doctor_plan" not in result.to_public_dict()
     monkeypatch.setattr(doctor_registry, "fetch", lambda *args: {"18.1.0":{"version":"18.1.0"}})
     public = dev_server.check_registries(session.session_id)

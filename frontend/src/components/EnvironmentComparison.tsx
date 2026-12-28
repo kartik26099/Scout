@@ -51,7 +51,7 @@ function Matrix({ columns, ecosystem, root, sessionId, onReport }: InstallProps 
       </div>
       {names.length > 0 && <MissingInstall sessionId={sessionId} root={root} onReport={onReport}
         options={columns.map(({item, row}) => ({
-          id: item.env_id, label: title(item), best: row.best,
+          id: item.env_id, label: title(item), best: row.best, selected: row.selected, readiness: row.readiness,
           missing: row.checks.filter(c => c.status === "missing").length,
           reason: !item.env_id ? "Read only" : row.runtime === "unknown" ? "Unverified runtime" :
             row.runtime === "mismatch" || row.pin_status === "mismatch" ? "Runtime conflict" : undefined,
@@ -69,6 +69,7 @@ function Matrix({ columns, ecosystem, root, sessionId, onReport }: InstallProps 
               {data.map(({item,row},i) => (
                 <th key={i} className={"min-w-44 p-3 align-top " + (row.best ? "bg-[#e7f5f2]" : "bg-white")}>
                   <span className="block">{title(item)}</span>
+                  {row.readiness != null && <span className="block text-sea">{row.readiness}% overall{row.selected ? " · Selected" : ""}</span>}
                   <span className="text-xs font-normal text-ink-600">
                     {item.active ? "Active · " : ""}{item.inherits ? "Inherits system · " : ""}
                     {item.scope === "global" && ecosystem === "npm" ? "Global tools · " : ""}
@@ -131,7 +132,7 @@ export default function EnvironmentComparison({report, path, sessionId, onReport
       {path && <p className="mt-1 font-mono text-xs text-ink-600">{path}</p>}
       <p className="mt-3 text-sm text-ink-600">
         Scout ranks compatible runtimes by direct package matches and prefers isolated environments on ties.
-        Choose an environment below to add missing libraries. This leaves the full project install destination unchanged.
+        Each percentage shows overall readiness if you choose that environment and keep the other selections. This leaves the full project install destination unchanged.
       </p>
       {!report.inventory && <p className="mt-2 text-sm text-rust">Reconnect the updated agent and rescan for system-wide results.</p>}
       {[...groups].map(([key, columns]) => <Matrix key={key} sessionId={sessionId} onReport={onReport} columns={columns} ecosystem={columns[0].item.ecosystem} root={columns[0].row.root}/>)}

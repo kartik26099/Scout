@@ -45,6 +45,7 @@ SERVICE_PORTS = {
 WINDOWS = os.name == "nt"
 
 MANIFEST_CANDIDATES = [
+    "scout.json",
     "requirements.txt",
     "pyproject.toml",
     "Pipfile",
@@ -228,6 +229,9 @@ def run_session_check(
 
     print("1/4 Fingerprinting this machine...")
     fingerprint = fingerprint_machine(req)
+    selected_folder = session.get("target_path") or (local_path if is_local else None)
+    if selected_folder and req.get("hardware", {}).get("disk_mb"):
+        fingerprint["disk_mb"] = disk_mb(selected_folder)
     if is_local and local_path and "tsc" in fingerprint["versions"]:
         # A local TypeScript compiler takes precedence over a global installation.
         ts = Path(local_path) / "node_modules" / "typescript" / "package.json"
@@ -1326,7 +1330,7 @@ def environment_action(body, api, code, reviews):
         if handle not in paths:
             raise ValueError("Environment changed or agent restarted. Run a new scan.")
         report = api_post(url + "/inventory", dict(agent_code=session.get("agent_code"),
-                                                    inventory=raw, save=save))
+                                                    inventory=raw, save=save, env_id=handle, root=root))
         return paths[handle], report
 
     def plan():
@@ -1909,6 +1913,42 @@ def toolchain_versions(req: dict) -> dict:
     return versions
 
 
+def hardware_facts(req):
+    """Probe only explicitly requested capabilities using fixed local tools."""
+    hw = req.get("hardware") or {}
+    facts = {}
+    port = req.get("health_port")
+    if type(port) is int and 0 < port <= 65535:
+        facts["port_free"] = not port_open(port)
+    if hw.get("nvidia_gpu") or hw.get("vram_mb"):
+        try:
+            result = subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                                    timeout=5, capture_output=True, text=True, check=True)
+            sizes = [int(s) for s in result.stdout.splitlines() if s.strip().isdigit()]
+            if sizes:
+                facts.update(nvidia_gpu=True, vram_mb=max(sizes))
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if hw.get("cuda"):
+        try:
+            result = subprocess.run(["nvcc", "--version"], timeout=5, capture_output=True, text=True, check=True)
+            version = re.search(r"release (\d+\.\d+)", result.stdout)
+            if version:
+                facts["cuda"] = version.group(1)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if hw.get("libraries"):
+        from ctypes.util import find_library
+        facts["libraries"] = {}
+        for name in hw["libraries"][:12]:
+            if isinstance(name, str) and re.fullmatch(r"[A-Za-z]\w{0,39}", name):
+                try:
+                    facts["libraries"][name] = bool(find_library(name))
+                except OSError:
+                    pass
+    return facts
+
+
 def fingerprint_machine(req: dict) -> dict:
     _refresh_host_path()
     python_ver = (
@@ -1931,6 +1971,10 @@ def fingerprint_machine(req: dict) -> dict:
         "docker",
         "pip",
         "pip3",
+        "uv",
+        "bun",
+        "mvn",
+        "gradle",
         "npm",
         "yarn",
         "pnpm",
@@ -1979,6 +2023,7 @@ def fingerprint_machine(req: dict) -> dict:
         "os": platform.system(),
         "os_version": platform.version(),
         "arch": platform.machine(),
+        "hardware": hardware_facts(req),
         "ram_mb": ram_mb(),
         "disk_mb": disk_mb(),
         "python": python_ver,
@@ -2480,10 +2525,10 @@ def ram_mb() -> int | None:
         return None
 
 
-def disk_mb() -> int | None:
+def disk_mb(folder=None) -> int | None:
     try:
         target = os.environ.get("SystemDrive", "C:\\") if WINDOWS else "/"
-        usage = shutil.disk_usage(target)
+        usage = shutil.disk_usage(folder or target)
         return int(usage.free / (1024 * 1024))
     except Exception:
         return None

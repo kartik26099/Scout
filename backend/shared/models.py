@@ -32,6 +32,7 @@ class Requirements:
     manifests_found: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     toolchains: list[dict] = field(default_factory=list)
+    hardware: dict = field(default_factory=dict)
     source_hints: list[str] = field(default_factory=list)
 
     @classmethod
@@ -61,6 +62,7 @@ class Fingerprint:
     env_vars_present: list[str] = field(default_factory=list)
     env_vars_missing: list[str] = field(default_factory=list)
     services_running: list[str] = field(default_factory=list)
+    hardware: dict = field(default_factory=dict)
     services_missing: list[str] = field(default_factory=list)
 
     @classmethod
@@ -132,6 +134,9 @@ class Score:
     summary: str = ""
     blockers: list[Blocker] = field(default_factory=list)
     engine: str = "heuristic"
+    breakdown: list[dict] = field(default_factory=list)
+    status: str = ""
+    change: dict | None = None
 
     @classmethod
     def from_dict(cls, data: dict | None) -> "Score | None":
@@ -143,6 +148,8 @@ class Score:
             summary=data.get("summary") or "",
             blockers=blockers,
             engine=data.get("engine") or "heuristic",
+            breakdown=data.get("breakdown") or [], status=data.get("status") or "",
+            change=data.get("change"),
         )
 
 

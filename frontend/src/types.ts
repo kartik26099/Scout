@@ -104,6 +104,9 @@ export type DoctorReport = {
 };
 
 export type EnvironmentReport = {
+  score?: Session["score"];
+  doctor?: DoctorReport | null;
+  crash_preview?: CrashPreview | null;
   inventory?: boolean;
   destination?: string;
   destination_error?: string;
@@ -123,6 +126,8 @@ export type EnvironmentReport = {
       root: string;
       need?: string | null;
       runtime: string;
+      selected?: boolean;
+      readiness?: number;
       best?: boolean;
       tied?: boolean;
       reason?: string;
@@ -153,6 +158,9 @@ export type Session = {
     percent: number;
     summary: string;
     blockers: Blocker[];
+    status?: string;
+    breakdown?: { label: string; weight: number; points: number; status: string; detail: string }[];
+    change?: { delta: number; categories: string[] } | null;
     engine?: "heuristic" | "bedrock" | string;
   } | null;
   agent_command?: {

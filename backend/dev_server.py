@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from shared import readiness
 from shared.models import to_dict  # noqa: E402
 from shared.service import (  # noqa: E402
     agent_heartbeat,
@@ -217,11 +218,13 @@ def check_registries(session_id: str) -> dict:
         raise HTTPException(404, "Session not found")
     if session.status != "complete" or not session.doctor_plan or not session.fingerprint:
         raise HTTPException(409, "Complete a new scan before checking registries.")
-    report = doctor.analyze(session.doctor_plan, session.fingerprint, Registry())
+    report = doctor.analyze(session.doctor_plan, session.fingerprint, Registry(),
+                            versions=readiness.versions(session.environments))
     current = store.get(session_id)
     if not current or current.updated_at != session.updated_at or current.status != "complete":
         raise HTTPException(409, "Scan changed during lookup. Retry with the latest results.")
     doctor.apply_report(session, report)
+    readiness.calculate(session)
     store.update(session)
     return session.to_public_dict()
 
@@ -255,6 +258,28 @@ def read_session(session_id: str) -> dict:
     return session.to_public_dict()
 
 
+@app.post("/sessions/{session_id}/readiness")
+def select_environment(session_id: str, body: dict) -> dict:
+    from shared.store import get_store
+
+    store = get_store()
+    session = store.get(session_id)
+    if not session or session.status != "complete" or not session.score or not session.environments:
+        raise HTTPException(409, "Complete a fresh scan first.")
+    choices = readiness.selected(session.environments)
+    for item in session.environments["items"]:
+        if not item.get("env_id") or item["env_id"] != body.get("env_id"):
+            continue
+        for row in item["comparisons"]:
+            if row["root"] == body.get("root") and "readiness" in row:
+                choices[item["ecosystem"], row["root"]] = item["env_id"]
+                readiness.calculate(session, choices)
+                store.update(session)
+                return {**session.environments, "score": to_dict(session.score),
+                        "doctor": session.doctor, "crash_preview":session.crash_preview}
+    raise HTTPException(409, "Environment unavailable. Scan again.")
+
+
 @app.post("/sessions/{session_id}/inventory")
 def refresh_inventory(session_id: str, body: dict) -> dict:
     """Update only environment comparisons. Keep prior install, boot and diagnosis results."""
@@ -273,8 +298,24 @@ def refresh_inventory(session_id: str, body: dict) -> dict:
         if field in session.environments:
             report[field] = session.environments[field]
     if body.get("save") is True:
+        choices = readiness.selected(session.environments)
+        prior = {(i.get("env_id"), r["root"]):r for i in session.environments["items"]
+                 for r in i["comparisons"] if i.get("env_id")}
+        for item in report["items"]:
+            for row in item["comparisons"]:
+                key = item.get("env_id"), row["root"]
+                old = prior.get(key, {})
+                if old.get("verified_install") and row["checks"] == old["checks"]:
+                    row["verified_install"] = True
+                if old and key == (body.get("env_id"), body.get("root")):
+                    choices[item["ecosystem"], row["root"]] = key[0]
+                    missing = {c["name"] for c in old["checks"] if c["status"] == "missing"}
+                    matched = {c["name"] for c in row["checks"] if c["status"] == "match"}
+                    row["verified_install"] = bool(missing and missing <= matched)
         session.environments = report
+        readiness.calculate(session, choices)
         store.update(session)
+        return {**report, "score": to_dict(session.score) if session.score else None}
     return report
 
 

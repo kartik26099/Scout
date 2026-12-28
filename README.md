@@ -300,3 +300,30 @@ Discovery is bounded to 40 environments and 500 requested packages per ecosystem
 Reconnect the current agent and scan again. In **Compare environments**, choose a compatible environment for each project, review the exact local destination and missing registry packages, then approve within five minutes. Allow browser access to the local agent on port 9877. The agent checks the selection again before copying. Global locations affect other projects.
 
 This action adds only missing direct Python wheels or npm libraries. Conda environments receive Python wheels, without using the Conda solver. It skips existing versions, conflicts, unknowns, transitive packages, launchers and installation scripts. Libraries requiring those extras may still need a full setup. Existing files, manifests and lockfiles are preserved. Use the separate project installation flow for a full setup.
+
+### How readiness is calculated
+
+Open **View score breakdown** after scanning. Runtime and toolchains are worth 20 points, required tools 10, direct package availability 20, installed version compatibility 15, Dependency Doctor 10, configuration and hardware 10, project installation 5 and startup 10. Scout divides earned points by applicable points and rounds to the nearest percentage. Unverified checks earn no credit without evidence. Inapplicable checks are excluded. The overall status stays blocked while known blockers remain. Only a verified result can reach 100%.
+
+Each package contributes once per project root and ecosystem. Only present packages count toward version compatibility. For a given package in a project, Doctor applies the largest relevant deduction once (4 incompatible constraints, 3 peer conflict, 2 lock mismatch or 0.5 for a review), up to 10 points total. Registry evidence is optional. The scoring formula uses measured results and parsed requirements. Groq can explain findings but does not set the percentage.
+
+Each inventory column projects overall readiness if only that selection changed. The picker saves a choice per project root and language. Global npm and user-only Python directories remain reference locations. Changing runtimes rechecks local dependency markers and may require repeating the registry lookup. Project install and startup results describe the last project test, not a new launch of each environment. A selective install that completes direct library coverage earns half installation credit until full setup is verified. Rescan after changing files, tools or system configuration.
+
+#### Optional hardware requirements
+
+Scout reads OS and CPU restrictions from the root package.json. To specify minimums, add only the relevant keys to a root `scout.json`. For example, a Linux CUDA project could declare
+
+```json
+{
+  "os": ["linux"],
+  "cpu": ["x64", "arm64"],
+  "ram_mb": 8192,
+  "disk_mb": 4096,
+  "nvidia_gpu": true,
+  "vram_mb": 4096,
+  "cuda": "12.1",
+  "libraries": ["z"]
+}
+```
+
+GPU checks use nvidia-smi, CUDA toolkit checks use nvcc and native library checks use the platform library finder. Missing probe results are unverified. A listening service port indicates reachability only. Scout does not authenticate to databases or validate API keys as part of readiness.

@@ -23,10 +23,12 @@ from .models import (
     Requirements,
     Session,
 )
+from . import readiness
 from .parse import parse_manifests
 from .store import SessionStore, get_store
 
 MANIFEST_CANDIDATES = [
+    "scout.json",
     "requirements.txt",
     "pyproject.toml",
     "Pipfile",
@@ -154,6 +156,7 @@ def create_session(
         pkgs = extract_packages_from_snippets(snippets, req.runtime)
         if pkgs and req.runtime in ("python", "node"):
             req.packages = sorted(set(req.packages or []) | set(pkgs))
+        req.hardware = readiness.requirements(files)
         session.requirements = req
         session.doctor_plan = doctor.graph(files)
         session.analysis_snippets = {k: v[:2000] for k, v in list(snippets.items())[:8]}
@@ -237,6 +240,7 @@ def create_local_session(
         pkgs = extract_packages_from_snippets(snippets, req.runtime)
         if pkgs and req.runtime in ("python", "node"):
             req.packages = sorted(set(req.packages or []) | set(pkgs))
+        req.hardware = readiness.requirements(files)
         session.requirements = req
         session.doctor_plan = doctor.graph(files)
         session.analysis_snippets = {k: v[:2000] for k, v in list(snippets.items())[:8]}
@@ -288,6 +292,8 @@ def ingest_results(session_id: str, payload: dict, store: SessionStore | None = 
             session.fingerprint,
         )
 
+    previous = {"percent":session.score.percent, "parts":session.score.breakdown} if session.score else None
+    choices = readiness.selected(session.environments)
     session.score = agents.score_machine(
         session.requirements,
         session.fingerprint,
@@ -309,7 +315,7 @@ def ingest_results(session_id: str, payload: dict, store: SessionStore | None = 
     if session.doctor_plan and session.doctor_plan["projects"]:
         session.doctor_plan.pop("baseline", None)
         session.doctor_plan.pop("preview_summary", None)
-        doctor.apply_report(session, doctor.analyze(session.doctor_plan, session.fingerprint))
+    readiness.calculate(session, choices, previous, refresh_doctor=True)
     session.status = "complete"
     session.updated_at = _now()
     store.update(session)
@@ -468,6 +474,7 @@ def hydrate_local_session(
     pkgs = extract_packages_from_snippets(snippets, req.runtime)
     if pkgs and req.runtime in ("python", "node"):
         req.packages = sorted(set(req.packages or []) | set(pkgs))
+    req.hardware = readiness.requirements(files)
     session.requirements = req
     session.doctor_plan = doctor.graph(files)
     session.analysis_snippets = {k: v[:2000] for k, v in list(snippets.items())[:8]}

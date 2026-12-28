@@ -7,6 +7,7 @@ import DependencyDoctor from "./components/DependencyDoctor";
 import CompatTable from "./components/CompatTable";
 import CrashTimeline from "./components/CrashTimeline";
 import Landing from "./components/Landing";
+import ScoreBreakdown from "./components/ScoreBreakdown";
 import ScoreGauge from "./components/ScoreGauge";
 import {
   API_BASE,
@@ -444,7 +445,8 @@ export default function App() {
           </div>
 
           <div className="panel flex flex-col items-center gap-4 p-6 md:items-start md:p-8">
-            <ScoreGauge percent={percent} label={label} />
+            <ScoreGauge percent={percent} label={label} blocked={session?.score?.status === "Blocked"} />
+            {session?.score && <ScoreBreakdown score={session.score} />}
             {session?.session_id && session.status === "complete" ? (
               <button
                 type="button"
@@ -639,7 +641,9 @@ export default function App() {
         </aside>
         {session?.environments && session.status === "complete" && (
           <EnvironmentComparison key={session.session_id} sessionId={session.session_id}
-            onReport={environments => setSession(current => current?.session_id === session.session_id ? {...current, environments} : current)}
+            onReport={environments => setSession(current => current?.session_id === session.session_id ? {...current, environments,
+              score: environments.score ?? current.score, doctor: environments.doctor ?? current.doctor,
+              crash_preview: environments.crash_preview ?? current.crash_preview} : current)}
             report={session.environments} path={session.target_path || session.local_path} />
         )}
       </main>

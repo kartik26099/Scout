@@ -1,6 +1,7 @@
 type ScoreGaugeProps = {
   percent: number | null;
   label: string;
+  blocked?: boolean;
 };
 
 function tone(percent: number | null) {
@@ -10,12 +11,12 @@ function tone(percent: number | null) {
   return { stroke: "#dc4a3d", text: "text-rust" };
 }
 
-export default function ScoreGauge({ percent, label }: ScoreGaugeProps) {
+export default function ScoreGauge({ percent, label, blocked }: ScoreGaugeProps) {
   const r = 88;
   const c = 2 * Math.PI * r;
   const shown = percent ?? 0;
   const offset = c - (shown / 100) * c;
-  const colors = tone(percent);
+  const colors = tone(blocked ? 0 : percent);
 
   return (
     <div className="flex flex-col items-center lg:items-start">
@@ -41,7 +42,7 @@ export default function ScoreGauge({ percent, label }: ScoreGaugeProps) {
             {percent == null ? "—" : percent}
           </div>
           <div className="mt-1 font-mono text-[10px] uppercase tracking-[0.22em] text-ink-400">
-            {percent == null ? "waiting" : "% ready"}
+            {percent == null ? "waiting" : blocked ? "% · blocked" : "% ready"}
           </div>
         </div>
       </div>
