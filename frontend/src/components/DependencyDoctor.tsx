@@ -10,6 +10,22 @@ type Props = {
 
 type Finding = DoctorReport["issues"][number];
 
+// Render Groq's emphasis and code as React text, keeping commands and HTML literal.
+function guidanceText(text: string): React.ReactNode {
+  return text.split(/(```[^\n`]*\n[\s\S]*?```|`[^`\n]+`|\*\*[^\n]+?\*\*)/g).map((part, i) => {
+    if (i % 2 === 0) return part;
+    if (part.startsWith("```")) {
+      return <code key={i} className="my-2 block overflow-x-auto whitespace-pre rounded bg-white p-2 text-xs">
+        {part.slice(part.indexOf("\n") + 1, -3).trimEnd()}
+      </code>;
+    }
+    if (part.startsWith("`")) {
+      return <code key={i} className="rounded bg-white px-1 font-mono text-xs">{part.slice(1, -1)}</code>;
+    }
+    return <strong key={i}>{guidanceText(part.slice(2, -2))}</strong>;
+  });
+}
+
 function ConflictAdvice({ sessionId, index, issue }: { sessionId: string; index: number; issue: Finding }) {
   const [answer, setAnswer] = useState("");
   const [loading, setLoading] = useState(false);
@@ -45,7 +61,7 @@ function ConflictAdvice({ sessionId, index, issue }: { sessionId: string; index:
       <div id={"groq-advice-" + index} aria-live="polite">
         {open && <div className="mt-3 border-l-2 border-sea bg-sea/5 p-4">
           <h4 className="font-semibold text-sea">Groq guidance · {issue.package}</h4>
-          <p className="mt-2 whitespace-pre-wrap leading-relaxed">{answer}</p>
+          <div className="mt-2 whitespace-pre-wrap leading-relaxed">{guidanceText(answer)}</div>
           <p className="mt-3 text-xs text-ink-600">Verify the advice before making changes. Scout hasn’t run any commands.</p>
         </div>}
       </div>
