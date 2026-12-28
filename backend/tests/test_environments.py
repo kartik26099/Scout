@@ -104,3 +104,42 @@ def test_github_destination_stays_separate(tmp_path, monkeypatch):
     result = store.get(saved.session_id)
     assert result.environments["items"][0]["comparisons"][0]["matched"] == 1
     assert result.score.percent == 81 and result.fingerprint.python == "3.9.0"
+
+
+def test_inventory_ranks_environments_and_filters_packages(tmp_path, monkeypatch):
+    target = tmp_path/"project"
+    venv = target/".venv"
+    site = tmp_path/"global"
+    conda = tmp_path/"managed"
+    npm = tmp_path/"node_modules"
+    put(venv/"pyvenv.cfg", "version = 3.12.1")
+    for folder in (site, venv/"Lib/site-packages"):
+        put(folder/"demo-2.0.dist-info/METADATA")
+        put(folder/"private-1.0.dist-info/METADATA")
+    put(conda/"conda-meta/python-3.10.1-0.json", json.dumps(
+        dict(name="python", version="3.10.1", files="x"*82000)))
+    put(conda/"conda-meta/demo-2.0-0.json", '{"name":"demo","version":"2.0"}')
+    put(target/"node_modules/react/package.json", '{"version":"17.0.0"}')
+    put(npm/"react/package.json", '{"version":"18.0.0"}')
+    monkeypatch.setattr(setup_check, "_global_python_sites", lambda home: [(site,"3.12.1","Global Python")])
+    monkeypatch.setattr(setup_check, "_managed_roots", lambda home: [(venv,True),(conda,False)])
+    monkeypatch.setattr(setup_check, "_global_npm_roots", lambda home: [(npm,"20.0.0")])
+    session = session_for(target, {
+        "pyproject.toml": '[project]\nrequires-python=">=3.11"\ndependencies=["demo>=2"]',
+        "package.json": '{"dependencies":{"react":"^18.0.0"}}',
+    })
+    def inventory():
+        data = setup_check.inventory_environments(session.target_path,
+            session.to_public_dict()["environment_packages"], {"node":"v20.0.0"}, {})
+        assert "private" not in json.dumps(data) and str(tmp_path) not in str(data)
+        report = environments.compare(session, data)
+        return {i["kind"]:i["comparisons"][0] for i in report["items"]}
+    rows = inventory()
+    assert rows["Conda"]["runtime"] == "mismatch"
+    assert rows["Python venv"]["best"] and not rows["Python venv"]["tied"]
+    assert not rows["Global Python"].get("best")
+    assert rows["Global npm"]["matched"] == 1 and not rows["Global npm"].get("best")
+    assert rows["Node modules"]["matched"] == 0
+    monkeypatch.chdir(tmp_path)
+    session.target_path = None
+    assert inventory()["Python venv"]["best"]

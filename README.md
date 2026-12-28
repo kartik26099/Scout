@@ -288,3 +288,9 @@ for up to 15 minutes. Suggestions satisfy the other displayed ranges only.
 The checks do not simulate every resolver choice, handle all package manager
 formats, or verify a complete installation. Review any skipped checks before
 acting on a result.
+
+### Dependency inventory
+
+Link the latest laptop agent and start a fresh project check. Under **Compare environments**, use the package filter or show only gaps. Scout compares direct dependencies separately for each Python and Node project. It checks common global installations, registered Conda environments, managed virtualenvs, and project environments in the selected folder. Without a target, it also checks common project locations under the agent's working directory. Set `SCOUT_ENV_ROOTS` before starting the agent for additional Python environment directories (separate paths with `;` on Windows or `:` on Linux and macOS).
+
+Discovery is bounded to 40 environments and 500 requested packages per ecosystem. The inventory sends project-relevant package versions and environment labels. It does not crawl every drive. Global npm and user-only Python package locations are reference columns. Scout ranks eligible runtimes by direct matches, then fewer unverified packages and isolation. A recommendation does not activate an environment or redirect installation.

@@ -104,11 +104,16 @@ export type DoctorReport = {
 };
 
 export type EnvironmentReport = {
+  inventory?: boolean;
   destination?: string;
   destination_error?: string;
   notes: string[];
   items: {
     location: string;
+    scope?: "global" | "folder" | "managed" | "working";
+    active?: boolean;
+    inherits?: boolean;
+    uses_path?: boolean;
     ecosystem: string;
     kind: string;
     version?: string | null;
@@ -118,6 +123,8 @@ export type EnvironmentReport = {
       need?: string | null;
       runtime: string;
       best?: boolean;
+      tied?: boolean;
+      reason?: string;
       pin_status: string;
       matched: number;
       checks: { name: string; need: string; have?: string | null; status: string }[];

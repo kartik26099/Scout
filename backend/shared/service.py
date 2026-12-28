@@ -304,7 +304,7 @@ def ingest_results(session_id: str, payload: dict, store: SessionStore | None = 
         source=session.source or "github",
     )
     session.crash_preview = preview.to_dict()
-    if session.target_path or session.source == "local":
+    if session.target_path or session.source == "local" or payload.get("environments"):
         session.environments = environments.compare(session, payload.get("environments"))
     if session.doctor_plan and session.doctor_plan["projects"]:
         session.doctor_plan.pop("baseline", None)

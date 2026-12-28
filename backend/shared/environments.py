@@ -55,8 +55,12 @@ def _compare_project(project, item, fp, constraint):
         checks.append(dict(name=name, need=" and ".join(filter(None, specs)) or "any",
                            have=have, status=state))
     checks.sort(key=lambda c: c["status"] == "match")
+    runtime = _status(eco, version, [constraint] if constraint else [])
+    if (eco == "python" and re.fullmatch(r"\d+\.\d+", version or "")
+            and re.search(r"\d+\.\d+\.\d+", constraint or "")):
+        runtime = "unknown"
     return dict(root=project["root"], need=constraint or None,
-                runtime=_status(eco, version, [constraint] if constraint else []),
+                runtime=runtime,
                 pin_status=_status(eco, item.get("pin"), [constraint] if constraint else []),
                 checks=checks, matched=sum(c["status"] == "match" for c in checks))
 
@@ -75,7 +79,7 @@ def compare(session, payload):
     items = payload.get("items")
     if not isinstance(items, list):
         return dict(items=[], notes=["Invalid environment data. Update the laptop agent and retry."])
-    for item in items[:20]:
+    for item in items[:40]:
         if not isinstance(item, dict) or not isinstance(item.get("packages", {}), dict):
             continue
         eco = item.get("ecosystem")
@@ -91,27 +95,55 @@ def compare(session, payload):
             want = project.get("runtime") or (constraints.get(key) if len(candidates) == 1 else None)
             comparisons.append(_compare_project({**project, "inspected":inspected.get(eco, set())},
                                                 item, session.fingerprint, want))
-        results.append({**{k:item.get(k) for k in ("location", "ecosystem", "kind", "version", "pin")},
+        flags = {key: bool(item.get(key)) for key in ("active", "inherits", "uses_path")}
+        scope = item.get("scope") if item.get("scope") in ("managed", "global", "working") else "folder"
+        results.append({**flags, "scope":scope,
+                        **{k:item.get(k) for k in ("location", "ecosystem", "kind", "version", "pin")},
                         "comparisons":comparisons})
-    # Compare only like environments for the same repository component.
     groups = defaultdict(list)
     for item in results:
         for row in item["comparisons"]:
-            groups[item["ecosystem"], row["root"]].append(row)
-    for rows in groups.values():
-        if len(rows) < 2:
+            groups[item["ecosystem"], row["root"]].append((item, row))
+    for (eco, root), options in groups.items():
+        if eco not in ("python", "npm"):
             continue
-        def rank(row):
+        ranked = []
+        for item, row in options:
+            # npm global packages are not a project's dependency tree.
+            if (item["kind"] == "User Python" or (eco == "npm" and (
+                    item["scope"] == "global" or item["kind"] != "Node modules"))):
+                continue
+            if row["runtime"] in ("mismatch", "unknown") or row["pin_status"] == "mismatch":
+                continue
             total = len(row["checks"])
-            return (row["runtime"] == "match", row["matched"] / total if total else 0)
-        eligible = [r for r in rows if r["runtime"] != "mismatch" and
-                    (r["runtime"] == "match" or r["matched"] > 0)]
-        if eligible:
-            top = max(eligible, key=rank)
-            if sum(rank(r) == rank(top) for r in eligible) == 1:
-                top["best"] = True
+            if not total and row["runtime"] != "match":
+                continue
+            coverage = row["matched"] / total if total else 1
+            unknown = sum(c["status"] == "unknown" for c in row["checks"])
+            isolated = item["scope"] != "global" and not item["inherits"]
+            rank = (coverage, -unknown, isolated, item["scope"] == "folder", item["active"])
+            ranked.append((rank, item, row))
+        if not ranked:
+            continue
+        best = max(r[0] for r in ranked)
+        for rank, item, row in ranked:
+            if rank != best:
+                continue
+            row["best"] = True
+            row["tied"] = sum(r[0] == best for r in ranked) > 1
+            missing = len(row["checks"]) - row["matched"]
+            if item["scope"] == "global":
+                reason = "Use this Python version to create an isolated venv before installing."
+            elif missing:
+                reason = f"Closest runtime fit. Review {missing} package(s) before use."
+            elif not row["checks"]:
+                reason = "Runtime matches. No direct package requirements were verified."
+            else:
+                reason = "All checked direct dependencies match."
+            row["reason"] = reason
     notes = payload.get("notes")
     report = dict(items=results, notes=[s for s in notes if isinstance(s, str)] if isinstance(notes, list) else [])
+    report["inventory"] = bool(payload.get("inventory"))
     if session.target_path:
         for field in ("destination", "destination_error"):
             if isinstance(payload.get(field), str):

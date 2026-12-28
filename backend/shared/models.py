@@ -194,7 +194,7 @@ class Session:
         # Hide bulky snippet cache from the browser payload.
         data.pop("analysis_snippets", None)
         plan = data.pop("doctor_plan", None)
-        if plan and (self.target_path or self.source == "local"):
+        if plan:
             data["environment_packages"] = self.environment_packages()
         return data
 

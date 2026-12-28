@@ -239,7 +239,7 @@ def run_session_check(
             pass
     _print_fingerprint(fingerprint)
     target = session.get("target_path") or (local_path if is_local else None)
-    environment_report = scan_environments(target, session.get("environment_packages") or {}) if target else None
+    environment_report = None
 
     install = dict(prev_install)
     boot = dict(prev_boot)
@@ -258,7 +258,6 @@ def run_session_check(
             boot = {"attempted": False, "ok": None}
             if install.get("destination"):
                 print(f"Saved checkout: {install['destination']}")
-                environment_report = scan_environments(target, session.get("environment_packages") or {})
             if not install["ok"]:
                 print(_tail(install["logs"], 8))
         elif is_local:
@@ -397,7 +396,9 @@ def run_session_check(
             print(f"   import probe: {fail_n} package(s) not importable on this PC")
 
     payload = {"fingerprint": fingerprint, "install": install, "boot": boot, "probe": probe}
-    if environment_report is not None:
+    requested = session.get("environment_packages") or {}
+    if target or any(requested.values()) or req.get("runtime") in ("python", "node"):
+        environment_report = inventory_environments(target, requested, fingerprint, req)
         if persistent:
             try:
                 destination, _ = target_destination({**session, "install": install})
@@ -635,7 +636,243 @@ def run_local_folder_check(
     )
 
 
-def scan_environments(folder: str, requested: dict) -> dict:
+def python_metadata(site: Path, wanted: set) -> tuple[dict, bool]:
+    """Inventory distribution directory names without loading modules or .pth scripts."""
+    versions = {}
+    try:
+        for index, entry in enumerate(site.iterdir()):
+            if index >= 8000:
+                return versions, False
+            if not entry.name.endswith((".dist-info", ".egg-info")):
+                continue
+            stem = entry.name.rsplit(".", 1)[0]
+            name, _, ver = stem.partition("-")
+            name = re.sub(r"[-_.]+", "-", name.lower())
+            if name not in wanted:
+                continue
+            parsed = ver if re.fullmatch(r"[0-9][0-9a-zA-Z.+!_-]{0,59}", ver) else None
+            versions[name] = parsed if name not in versions or versions[name] == parsed else None
+    except OSError:
+        return versions, False
+    return versions, True
+
+
+def _local_directory(path: Path) -> bool:
+    if not path.is_absolute() or ".." in path.parts or str(path).startswith(("\\\\", "//")):
+        return False
+    try:
+        return path.is_dir() and not path.is_symlink() and not (
+            WINDOWS and path.lstat().st_file_attributes & 0x400)
+    except OSError:
+        return False
+
+
+def _managed_roots(home: Path):
+    """Use the agent's own environment and manager registries, never server-supplied paths."""
+    for key in ("VIRTUAL_ENV", "CONDA_PREFIX"):
+        if os.getenv(key):
+            yield Path(os.environ[key]), True
+    if sys.base_prefix != sys.prefix or (Path(sys.prefix) / "conda-meta").is_dir():
+        yield Path(sys.prefix), True
+    try:
+        with (home / ".conda" / "environments.txt").open(encoding="utf-8", errors="replace") as f:
+            for i, line in enumerate(f):
+                if i >= 100:
+                    break
+                if line.strip():
+                    yield Path(line.strip()), False
+    except OSError:
+        pass
+    cache = Path(os.getenv("XDG_CACHE_HOME", home / ".cache"))
+    local = Path(os.getenv("LOCALAPPDATA", home / "AppData" / "Local"))
+    parents = [home / ".virtualenvs", home / ".venvs", home / ".conda" / "envs",
+               cache / "pypoetry" / "virtualenvs", local / "pypoetry" / "Cache" / "virtualenvs",
+               home / "Library" / "Caches" / "pypoetry" / "virtualenvs",
+               home / ".local" / "share" / "virtualenvs", home / ".pyenv" / "versions"]
+    for base in (home / "miniconda3", home / "anaconda3", home / "miniforge3",
+                 local / "miniconda3", local / "anaconda3"):
+        yield base, False
+        parents.append(base / "envs")
+    for key in ("WORKON_HOME", "POETRY_VIRTUALENVS_PATH", "CONDA_ENVS_PATH", "SCOUT_ENV_ROOTS"):
+        parents.extend(Path(p) for p in os.getenv(key, "").split(os.pathsep) if p)
+    for parent in parents:
+        if _local_directory(parent):
+            yield parent, False
+            try:
+                for i, child in enumerate(parent.iterdir()):
+                    if i >= 100:
+                        break
+                    yield child, False
+            except OSError:
+                continue
+
+
+def _global_python_sites(home: Path):
+    import site
+    base = Path(sys.base_prefix)
+    current = ".".join(map(str, sys.version_info[:3]))
+    if not (base / "conda-meta").is_dir():
+        for location in site.getsitepackages([str(base)]):
+            path = Path(location)
+            if path.name in ("site-packages", "dist-packages"):
+                yield path, current, "Global Python"
+    yield Path(site.getusersitepackages()), current, "User Python"
+    # Locate additional installations by their metadata layouts, not by launching them.
+    if WINDOWS:
+        parent = Path(os.getenv("LOCALAPPDATA", home / "AppData" / "Local")) / "Programs" / "Python"
+        for root in (parent, Path(os.getenv("ProgramFiles", "C:/Program Files"))):
+            if _local_directory(root):
+                for path in root.glob("Python*"):
+                    m = re.fullmatch(r"Python\s*(\d)\.?(\d{1,2})", path.name)
+                    if m and not (path / "pyvenv.cfg").exists():
+                        yield path / "Lib" / "site-packages", ".".join(m.groups()), "Global Python"
+    else:
+        for lib in (Path("/usr/lib"), Path("/usr/local/lib"), home / ".local" / "lib"):
+            for path in lib.glob("python3.*"):
+                if re.fullmatch(r"python3\.\d+", path.name):
+                    for leaf in ("site-packages", "dist-packages"):
+                        yield path / leaf, path.name[6:], "User Python" if home in path.parents else "Global Python"
+
+
+def _global_npm_roots(home: Path):
+    # Use the configured global prefix, plus standard layouts for version managers.
+    prefix = os.getenv("NPM_CONFIG_PREFIX") or os.getenv("npm_config_prefix")
+    if prefix:
+        yield Path(prefix) / ("node_modules" if WINDOWS else "lib/node_modules"), None
+    npm = resolve_cmd("npm")
+    if npm:
+        try:
+            proc = subprocess.run([npm, "root", "--global"], cwd=str(home), stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, timeout=5)
+            if proc.returncode == 0 and proc.stdout.strip():
+                yield Path(proc.stdout.strip().splitlines()[-1]), None
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+    if WINDOWS:
+        yield Path(os.getenv("APPDATA", home / "AppData/Roaming")) / "npm/node_modules", None
+    else:
+        yield Path("/usr/local/lib/node_modules"), None
+        yield Path("/usr/lib/node_modules"), None
+    nvm = Path(os.getenv("NVM_HOME", home / "AppData/Roaming/nvm")) if WINDOWS else (
+        Path(os.getenv("NVM_DIR", home / ".nvm")) / "versions/node")
+    if _local_directory(nvm):
+        for entry in nvm.glob("v*"):
+            if re.fullmatch(r"v\d+\.\d+\.\d+", entry.name):
+                yield entry / ("node_modules" if WINDOWS else "lib/node_modules"), entry.name[1:]
+
+
+def inventory_environments(target, requested, fingerprint, req):
+    """Return relevant package versions only. Other package names stay on the laptop."""
+    report = scan_environments(target, requested) if target else {"items": [], "notes": []}
+    items = report["items"]
+    notes = set(report["notes"])
+    home = Path.home()
+    seen = {}
+    node = re.search(r"\d+\.\d+\.\d+", fingerprint.get("node") or "")
+    node_version = node.group() if node else None
+    for item in items:
+        item["scope"] = "folder"
+        seen[Path(target).expanduser() / item["location"]] = item
+        if item["ecosystem"] == "npm" and item["complete"] and not item["version"]:
+            item["version"] = node_version
+            item["uses_path"] = bool(node_version)
+
+    # Common working-directory project environments are useful without a target path.
+    if not target:
+        cwd = Path.cwd()
+        for candidate in (cwd / ".venv", cwd / "venv", cwd / "backend" / ".venv",
+                          cwd / "node_modules", cwd / "frontend" / "node_modules"):
+            if not _local_directory(candidate):
+                continue
+            if candidate.name == "node_modules":
+                if not requested.get("npm") and req.get("runtime") != "node":
+                    continue
+            elif not (candidate / "pyvenv.cfg").is_file() or not (
+                    requested.get("python") or req.get("runtime") == "python"):
+                continue
+            scan = scan_environments(str(candidate), requested, max_depth=0)
+            for entry in scan["items"]:
+                entry.update(location="Agent cwd / " + candidate.relative_to(cwd).as_posix(), scope="working")
+                if entry["ecosystem"] == "npm" and not entry["version"]:
+                    entry.update(version=node_version, uses_path=bool(node_version))
+                seen[candidate] = entry
+                items.append(entry)
+            notes.update(scan["notes"])
+    wanted = set(requested.get("python", []))
+    system = {}
+    if wanted or req.get("runtime") == "python" or any(i["ecosystem"] == "python" for i in items):
+        try:
+            for directory, ver, kind in _global_python_sites(home):
+                if directory in seen or not _local_directory(directory):
+                    continue
+                packages, complete = python_metadata(directory, wanted)
+                entry = dict(kind=kind, ecosystem="python", location=f"{kind} {ver}", version=ver,
+                             scope="global", packages=packages, complete=complete)
+                if kind == "Global Python":
+                    system.setdefault(ver, {}).update(packages)
+                seen[directory] = entry
+                items.append(entry)
+                if len(items) >= 30:
+                    notes.add("Additional global Python installations were skipped.")
+                    break
+            for directory, active in _managed_roots(home):
+                if directory in seen:
+                    if active:
+                        seen[directory]["active"] = True
+                    continue
+                if len(items) >= 36:
+                    notes.add("Managed environment limit reached.")
+                    break
+                if not _local_directory(directory) or not (
+                    (directory / "pyvenv.cfg").is_file() or (directory / "conda-meta").is_dir()
+                ):
+                    continue
+                scan = scan_environments(str(directory), requested, max_depth=0)
+                for entry in scan["items"]:
+                    if entry["ecosystem"] == "python":
+                        entry.update(location=directory.name, scope="managed", active=active)
+                        seen[directory] = entry
+                        items.append(entry)
+                notes.update(scan["notes"])
+        except (OSError, ValueError):
+            notes.add("Some Python environment locations were inaccessible.")
+    for item in items:
+        if item.get("inherits"):
+            packages = system.get(item.get("version"))
+            if packages is None:
+                item["complete"] = False
+                notes.add("An environment inherits packages from an unverified Python installation.")
+            else:
+                item["packages"] = {**packages, **item["packages"]}
+
+    if requested.get("npm") or req.get("runtime") == "node":
+        try:
+            for directory, ver in _global_npm_roots(home):
+                if len(items) >= 40:
+                    notes.add("Additional global npm locations were skipped.")
+                    break
+                if directory in seen or not _local_directory(directory):
+                    continue
+                group = scan_environments(str(directory), requested, max_depth=0)
+                for entry in group["items"]:
+                    if entry["ecosystem"] != "npm":
+                        continue
+                    ordinal = 1 + sum(i["kind"] == "Global npm" for i in items)
+                    entry.update(kind="Global npm", location=f"npm prefix {ordinal}",
+                                 scope="global", version=ver or node_version)
+                    seen[directory] = entry
+                    items.append(entry)
+                notes.update(group["notes"])
+        except (OSError, ValueError):
+            notes.add("Some global npm locations were inaccessible.")
+    report["notes"] = sorted(notes)
+    if not items:
+        report["notes"].append("No environments found. Choose a project folder or configure SCOUT_ENV_ROOTS.")
+    report["inventory"] = True
+    return report
+
+
+def scan_environments(folder: str, requested: dict, *, max_depth: int = 2) -> dict:
     """Read package metadata under the selected directory, without running project code."""
     root = Path(folder.strip().strip('"'))
     results, notes = [], set()
@@ -678,9 +915,9 @@ def scan_environments(folder: str, requested: dict) -> dict:
         m = re.fullmatch(r"v?([0-9][0-9a-zA-Z.+_-]{0,59})", str(text).strip())
         return m.group(1) if m else None
 
-    def info(path):
+    def info(path, size=32768):
         try:
-            data = json.loads(read(path))
+            data = json.loads(read(path, size))
             return data if isinstance(data, dict) else {}
         except (ValueError, RecursionError):
             return {}
@@ -725,7 +962,14 @@ def scan_environments(folder: str, requested: dict) -> dict:
                 if safe(conda) and conda.is_dir():
                     for entry in children(conda, 1500):
                         if entry.suffix == ".json":
-                            data = info(entry)
+                            parts = entry.stem.rsplit("-", 2)
+                            if len(parts) == 3:
+                                dist_name = re.sub(r"[-_.]+", "-", parts[0].lower())
+                                if dist_name != "python" and dist_name not in wanted:
+                                    continue
+                            data = info(entry, 1024 * 1024)
+                            if not data and len(parts) == 3:
+                                data = {"name":parts[0], "version":parts[1]}
                             name = re.sub(r"[-_.]+", "-", str(data.get("name", "")).lower())
                             if name == "python":
                                 py = data.get("version")
@@ -735,23 +979,24 @@ def scan_environments(folder: str, requested: dict) -> dict:
                 else:
                     kind = "Python venv"
                 sites = [base / "Lib" / "site-packages"]
-                sites.extend(p / "site-packages" for p in children(base / "lib", 40)
-                             if re.fullmatch(r"python\d+\.\d+", p.name))
+                if not sites[0].is_dir():
+                    sites.extend(p / "site-packages" for p in children(base / "lib", 400)
+                                 if re.fullmatch(r"python\d+\.\d+", p.name))
                 for site in sites:
                     if not safe(site) or not site.is_dir():
                         continue
                     complete = True
-                    for entry in children(site, 3000):
-                        if not entry.name.endswith(".dist-info"):
-                            continue
-                        name, _, ver = entry.name[:-10].rpartition("-")
-                        name = re.sub(r"[-_.]+", "-", name.lower())
-                        if name in wanted:
-                            packages[name] = version(ver)
+                    entries, full = python_metadata(site, wanted)
+                    packages.update(entries)
+                    if not full:
+                        complete = False
+                        notes.add("Some Python package metadata could not be inspected.")
                 python_pin = read(base / ".python-version")
                 if base != root and not python_pin:
                     python_pin = read(base.parent / ".python-version")
                 add(base, "python", kind, py, packages, python_pin, complete)
+                if kind == "Python venv" and value(cfg, r"^include-system-site-packages\s*=\s*(true)"):
+                    results[-1]["inherits"] = True
                 continue
             modules = base if base.name == "node_modules" else base / "node_modules"
             installed = safe(modules) and modules.is_dir()
@@ -802,7 +1047,7 @@ def scan_environments(folder: str, requested: dict) -> dict:
             sdk = info(base / "global.json").get("sdk")
             if isinstance(sdk, dict) and version(sdk.get("version")):
                 add(base, "dotnet", ".NET SDK selection", pin=sdk["version"], complete=False)
-            if depth < 2:
+            if depth < max_depth:
                 for child in children(base, 250):
                     if child.name in SKIP_DIR_PARTS - {".venv", "venv"} or child.name in {
                         ".gradle", ".dart_tool", ".fvm", "renv", "Lib", "bin", "Scripts"

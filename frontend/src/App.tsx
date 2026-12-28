@@ -390,8 +390,8 @@ export default function App() {
                     className="field mt-2"
                   />
                   <span className="mt-2 block text-xs leading-5 text-ink-600">
-                    Paste a full folder path to compare existing environments before cloning.
-                    Scout sends the path and matching package metadata to the server.
+                    Scout compares global and managed environments automatically. Add a folder to include its venv and node_modules.
+                    The server receives the selected path, environment labels and relevant package versions.
                     Scanning is read-only. You can approve a permanent install after reviewing the destination.
                   </span>
                 </label>
@@ -408,7 +408,7 @@ export default function App() {
               <form onSubmit={onLocalSubmit} className="mt-6 space-y-4">
                 <label className="section-label">Folder on this PC</label>
                 <p className="text-sm leading-relaxed text-ink-700">
-                  The agent sends the path, project manifests, selected snippets and matching environment metadata to Scout.
+                  The agent sends the path, manifests, selected snippets and matching global and local environment metadata to Scout.
                 </p>
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-stretch">
                   <input
@@ -550,7 +550,9 @@ export default function App() {
           )}
 
           {session?.environments && session.status === "complete" && (
-            <EnvironmentComparison report={session.environments} path={session.target_path || session.local_path} />
+            <a href="#environments" className="panel block p-5 font-semibold text-sea hover:underline">
+              Compare environments and see recommendations ↓
+            </a>
           )}
 
           {session?.doctor && session.status === "complete" ? (
@@ -635,6 +637,9 @@ export default function App() {
             </div>
           ) : null}
         </aside>
+        {session?.environments && session.status === "complete" && (
+          <EnvironmentComparison key={session.session_id} report={session.environments} path={session.target_path || session.local_path} />
+        )}
       </main>
     </div>
   );
