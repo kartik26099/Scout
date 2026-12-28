@@ -35,7 +35,21 @@ def compute_score(
     blockers: list[Blocker] = []
     next_steps: list[Blocker] = []
 
-    runtime_pts = _score_runtime(req, fp, blockers)
+    from .toolchains import compare
+    checks = compare(req, fp)
+    points = []
+    if not checks or req.runtime in ("python", "node"):
+        points.append(_score_runtime(req, fp, blockers))
+    for row in checks:
+        status = row["status"]
+        points.append(RUNTIME_WEIGHT * {"gap": 0, "warn": 0.5, "ok": 1}[status])
+        if status != "ok":
+            blockers.append(Blocker(
+                id="toolchain-" + row["key"],
+                title=row["need"] + (" needs verification" if status == "warn" else " unavailable"),
+                severity="warning" if status == "warn" else "critical",
+                evidence=f"{row['source']} — {row['have']}", fix=row["fix"]))
+    runtime_pts = sum(points) / len(points)
     tooling_pts = _score_tooling(req, fp, blockers)
     env_pts = _score_env(req, fp, blockers)
     install_pts = _score_install(req, ins, blockers, next_steps)
@@ -44,6 +58,11 @@ def compute_score(
     percent = int(round(runtime_pts + tooling_pts + env_pts + install_pts + boot_pts))
     percent = clamp_percent(percent, req, ins, bt)
 
+    if checks and any(b.severity == "critical" for b in blockers):
+        percent = min(percent, 72)
+    if checks and req.runtime not in ("python", "node"):
+        # Runtime probes alone cannot verify dependency installation or launch.
+        percent = min(percent, int(runtime_pts + tooling_pts + env_pts))
     # Real problems first; optional next steps last
     blockers.sort(key=lambda b: {"critical": 0, "warning": 1, "info": 2}.get(b.severity, 3))
     summary = _summary(percent, blockers, next_steps, req, fp)
@@ -394,6 +413,8 @@ def _summary(
         return f"{percent}% ready — software OK; still need env/config"
     if percent >= 90:
         return f"{percent}% ready — this PC matches what the repo needs"
+    if req.toolchains and req.runtime not in ("python", "node"):
+        return f"{percent}% ready — toolchain scan only. Build and launch are unverified."
     if next_steps:
         return f"{percent}% ready — software matches; optional install/boot proof left"
     runtime = req.runtime or "runtime"

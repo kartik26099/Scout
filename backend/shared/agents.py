@@ -113,6 +113,8 @@ def score_machine(
 ) -> Score:
     """Heuristic baseline, then LLM ScoreAgent explains what this PC is missing."""
     baseline = compute_score(req, fp, ins, bt, polish=False)
+    if req and req.toolchains and req.runtime not in ("python", "node"):
+        return baseline  # New toolchains have no installation or boot proof yet.
     data = bedrock.invoke_json(
         system=SCORE_AGENT_SYSTEM,
         user=(
@@ -130,7 +132,15 @@ def score_machine(
         ),
     )
     scored = apply_score_llm(baseline, data, req, fp, ins, bt)
-    return audit_score(scored, req, fp)
+    audited = audit_score(scored, req, fp)
+    if req and req.toolchains:
+        # An analyst cannot erase a measured secondary compiler gap.
+        measured = [b for b in baseline.blockers if b.id.startswith("toolchain-")]
+        if measured:
+            audited.blockers = measured + [b for b in audited.blockers if not b.id.startswith("toolchain-")]
+            audited.percent = baseline.percent
+            audited.summary = baseline.summary
+    return audited
 
 
 def apply_score_llm(

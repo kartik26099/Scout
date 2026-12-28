@@ -15,6 +15,7 @@ export type Blocker = {
 
 export type Requirements = {
   language?: string | null;
+  toolchains?: { key: string; label: string; constraint: string; source: string }[];
   runtime?: string | null;
   runtime_version?: string | null;
   runtime_constraint?: string | null;
@@ -41,6 +42,7 @@ export type Fingerprint = {
   npm?: string | null;
   git?: string | null;
   docker?: string | null;
+  runtime_checks?: { need: string; have: string; status: "ok" | "gap" | "warn"; source: string }[];
   tools?: string[];
   env_vars_present?: string[];
   env_vars_missing?: string[];
@@ -83,7 +85,24 @@ export type CrashPreview = {
   frames: CrashFrame[];
 };
 
+export type DoctorReport = {
+  checked: number;
+  online: boolean;
+  notes: string[];
+  issues: {
+    package: string;
+    root: string;
+    ecosystem: string;
+    title: string;
+    severity: "conflict" | "review";
+    evidence: string[];
+    fix: string;
+  }[];
+  links: { parent: string; child: string; spec: string; root: string; ecosystem: string }[];
+};
+
 export type Session = {
+  doctor?: DoctorReport | null;
   session_id: string;
   repo_url: string;
   status: SessionStatus | string;

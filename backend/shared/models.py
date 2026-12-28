@@ -31,6 +31,7 @@ class Requirements:
     inferred: bool = False
     manifests_found: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    toolchains: list[dict] = field(default_factory=list)
     source_hints: list[str] = field(default_factory=list)
 
     @classmethod
@@ -54,6 +55,8 @@ class Fingerprint:
     npm: str | None = None
     git: str | None = None
     docker: str | None = None
+    versions: dict[str, str | None] = field(default_factory=dict)
+    runtime_checks: list[dict] = field(default_factory=list)
     tools: list[str] = field(default_factory=list)
     env_vars_present: list[str] = field(default_factory=list)
     env_vars_missing: list[str] = field(default_factory=list)
@@ -163,6 +166,8 @@ class Session:
     boot: BootResult = field(default_factory=BootResult)
     score: Score | None = None
     crash_preview: dict | None = None
+    doctor_plan: dict | None = None
+    doctor: dict | None = None
     agent_command: AgentCommand | None = None
     created_at: str | None = None
     updated_at: str | None = None
@@ -176,6 +181,7 @@ class Session:
         # Keep install logs for the dashboard (capped already by the agent).
         # Hide bulky snippet cache from the browser payload.
         data.pop("analysis_snippets", None)
+        data.pop("doctor_plan", None)
         return data
 
     @classmethod
@@ -206,6 +212,8 @@ class Session:
             boot=BootResult.from_dict(data.get("boot")),
             score=Score.from_dict(data.get("score")),
             crash_preview=data.get("crash_preview"),
+            doctor_plan=data.get("doctor_plan"),
+            doctor=data.get("doctor"),
             agent_command=agent_command,
             created_at=data.get("created_at"),
             updated_at=data.get("updated_at"),

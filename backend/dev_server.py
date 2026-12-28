@@ -131,7 +131,7 @@ def post_session(body: CreateSessionBody) -> JSONResponse:
     # Local-only: kick sidecar on same machine. Amplify uses agent poll instead.
     if not RENDER_URL and session.status == "awaiting_agent" and not code:
         _try_trigger_agent(session.session_id)
-    return JSONResponse(to_dict(session), status_code=status)
+    return JSONResponse(session.to_public_dict(), status_code=status)
 
 
 @app.post("/sessions/local")
@@ -146,7 +146,7 @@ def post_local_session(body: CreateLocalSessionBody) -> JSONResponse:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     status = 201 if session.status != "error" else 400
-    return JSONResponse(to_dict(session), status_code=status)
+    return JSONResponse(session.to_public_dict(), status_code=status)
 
 
 @app.post("/sessions/local-intent", status_code=201)
@@ -160,7 +160,7 @@ def local_intent(body: CreateLocalSessionBody) -> dict:
 @app.post("/sessions/{session_id}/hydrate")
 def hydrate(session_id: str, body: HydrateBody) -> dict:
     try:
-        return to_dict(hydrate_local_session(session_id, body.files, body.tree_paths))
+        return hydrate_local_session(session_id, body.files, body.tree_paths).to_public_dict()
     except KeyError as exc:
         raise HTTPException(404, "session not found") from exc
 
@@ -203,12 +203,33 @@ def agent_heartbeat_route(body: AgentHeartbeatBody) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/sessions/{session_id}/doctor")
+def check_registries(session_id: str) -> dict:
+    from shared import doctor
+    from shared.doctor_registry import Registry
+    from shared.store import get_store
+
+    store = get_store()
+    session = store.get(session_id)
+    if not session:
+        raise HTTPException(404, "Session not found")
+    if session.status != "complete" or not session.doctor_plan or not session.fingerprint:
+        raise HTTPException(409, "Complete a new scan before checking registries.")
+    report = doctor.analyze(session.doctor_plan, session.fingerprint, Registry())
+    current = store.get(session_id)
+    if not current or current.updated_at != session.updated_at or current.status != "complete":
+        raise HTTPException(409, "Scan changed during lookup. Retry with the latest results.")
+    doctor.apply_report(session, report)
+    store.update(session)
+    return session.to_public_dict()
+
+
 @app.get("/sessions/{session_id}")
 def read_session(session_id: str) -> dict:
     session = get_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="session not found")
-    return to_dict(session)
+    return session.to_public_dict()
 
 
 @app.post("/sessions/{session_id}/results")
@@ -227,7 +248,7 @@ def post_results(session_id: str, body: IngestBody) -> dict:
         raise HTTPException(status_code=404, detail="session not found")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return to_dict(session)
+    return session.to_public_dict()
 
 
 def _try_trigger_agent(session_id: str) -> None:

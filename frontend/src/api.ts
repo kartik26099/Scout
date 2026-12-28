@@ -281,3 +281,8 @@ export async function approveInstall(
 export async function rescanSession(sessionId: string): Promise<{ ok: boolean; error?: string }> {
   return triggerAgentRun(sessionId);
 }
+export async function checkRegistries(sessionId: string): Promise<Session> {
+  const res = await fetch(`${API_BASE}/sessions/${sessionId}/doctor`, { method: "POST" });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}

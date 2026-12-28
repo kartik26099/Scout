@@ -4,6 +4,7 @@ import json
 import re
 
 from .models import Requirements
+from .toolchains import detect
 
 SERVICE_PACKAGES = {
     "psycopg2": "postgres",
@@ -140,7 +141,7 @@ def parse_manifests(files: dict[str, str]) -> Requirements:
     req.notes = notes
     req.env_vars = sorted(set(req.env_vars))
     req.services = sorted(set(req.services))
-    return req
+    return detect(req, files, list(files))
 
 
 def _index_by_basename(files: dict[str, str]) -> dict[str, str]:

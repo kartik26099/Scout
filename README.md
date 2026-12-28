@@ -265,3 +265,26 @@ GitHub clones do **not** spam missing `node_modules` packages (those folders are
 ## License / notes
 
 Hackathon prototype. Do not commit `.env` or API keys. Groq key is injected at deploy via SAM parameter `GroqApiKey` (`NoEcho`).
+
+## Dependency Doctor
+
+Run a fresh GitHub or folder scan. The results include Dependency Doctor when a
+supported manifest is present. Each folder and ecosystem is evaluated separately.
+
+- Python checks PEP 508 declarations in requirements.txt and the project.dependencies
+  list in pyproject.toml. Conditions use the laptop fingerprint when available.
+- JavaScript and TypeScript checks cover package.json dependencies, devDependencies,
+  peerDependencies and direct package versions and peers in npm v2/v3 lockfiles.
+- **Check registries** sends package names and version requests to public PyPI or npm.
+  Skip it for private environments. This adds selected Python release dependencies,
+  npm peer relationships, runtime requirements and suggested published versions.
+- Confirmed conflicts appear in the timeline and cap readiness at 72%. A conflict
+  tied to a candidate release is marked for review. Run a fresh scan after editing
+  the manifest. The Doctor does not edit dependency files or run installation scripts.
+
+A lookup has a 24-request budget and a 12-second scheduling deadline. The graph
+shows up to 500 dependency relationships. Registry metadata is cached in memory
+for up to 15 minutes. Suggestions satisfy the other displayed ranges only.
+The checks do not simulate every resolver choice, handle all package manager
+formats, or verify a complete installation. Review any skipped checks before
+acting on a result.

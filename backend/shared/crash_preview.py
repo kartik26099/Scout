@@ -196,7 +196,9 @@ def build_crash_preview(
             packages.extend(p.strip() for p in tail.split(",") if p.strip())
     packages = sorted(set(packages))[:20]
 
-    entry = guess_entrypoint(req, snippets)
+    if req.runtime not in ("python", "node"):
+        packages = []
+    entry = guess_entrypoint(req, snippets) if req.runtime in ("python", "node") else None
     frames: list[CrashFrame] = []
     step = 0
     first_fail: int | None = None
@@ -224,6 +226,11 @@ def build_crash_preview(
         )
 
     # --- 1. Runtime ---
+    from .toolchains import compare
+    for row in compare(req, fp):
+        add({"ok": "ok", "gap": "fail", "warn": "warn"}[row["status"]],
+            row["need"], row["have"] + " (from " + row["source"] + ")",
+            fix=row["fix"], category="runtime")
     if req.runtime == "python":
         have = _semver_head(fp.python)
         need = req.runtime_version or _semver_head(req.runtime_constraint)
@@ -294,7 +301,7 @@ def build_crash_preview(
                     )
             except ValueError:
                 pass
-    else:
+    elif not req.toolchains:
         add(
             "warn",
             "Could not detect runtime",
@@ -510,6 +517,11 @@ def build_crash_preview(
                 "Approve Boot in the UI after fixing earlier frames",
                 "boot",
             )
+
+    if req.toolchains and req.runtime not in ("python", "node"):
+        add("warn", "Build and startup unverified",
+            "Scout checked the toolchain only. Follow the repository build instructions.",
+            category="boot")
 
     # Renumber + summary
     for i, fr in enumerate(frames, start=1):

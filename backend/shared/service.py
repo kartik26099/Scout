@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from .github import GitHubError, get_file_text, get_repo, get_tree, parse_repo_url
-from . import agents
+from . import agents, doctor, toolchains
 from .crash_preview import build_crash_preview, extract_packages_from_snippets
 from .infer import (
     _defaults,
@@ -121,7 +121,9 @@ def create_session(
         tree = get_tree(owner, repo, branch)
         path_set = {t.get("path") for t in tree if t.get("type") == "blob"}
         files: dict[str, str] = {}
-        for name in MANIFEST_CANDIDATES:
+        extra = sorted((p for p in path_set if p and p not in MANIFEST_CANDIDATES
+                        and (toolchains.manifest_path(p) or p.endswith("/package-lock.json"))), key=lambda p: (p.count("/"), p))
+        for name in MANIFEST_CANDIDATES + extra[:16]:
             if name in path_set:
                 text = get_file_text(owner, repo, name, ref=branch)
                 if text is not None:
@@ -146,10 +148,12 @@ def create_session(
             snippets,
             origin=f"github:{owner}/{repo}@{branch}",
         )
+        toolchains.detect(req, files, paths)
         pkgs = extract_packages_from_snippets(snippets, req.runtime)
-        if pkgs:
+        if pkgs and req.runtime in ("python", "node"):
             req.packages = sorted(set(req.packages or []) | set(pkgs))
         session.requirements = req
+        session.doctor_plan = doctor.graph(files)
         session.analysis_snippets = {k: v[:2000] for k, v in list(snippets.items())[:8]}
         session.status = "awaiting_agent"
         session.updated_at = _now()
@@ -227,10 +231,12 @@ def create_local_session(
             snippets,
             origin=f"local:{path}",
         )
+        toolchains.detect(req, files, tree_paths)
         pkgs = extract_packages_from_snippets(snippets, req.runtime)
-        if pkgs:
+        if pkgs and req.runtime in ("python", "node"):
             req.packages = sorted(set(req.packages or []) | set(pkgs))
         session.requirements = req
+        session.doctor_plan = doctor.graph(files)
         session.analysis_snippets = {k: v[:2000] for k, v in list(snippets.items())[:8]}
         session.status = "awaiting_agent"
         session.updated_at = _now()
@@ -269,6 +275,7 @@ def ingest_results(session_id: str, payload: dict, store: SessionStore | None = 
     store.update(session)
 
     session.fingerprint = Fingerprint.from_dict(raw_fp)
+    session.fingerprint.runtime_checks = toolchains.compare(session.requirements, session.fingerprint)
     session.install = InstallResult.from_dict(payload.get("install"))
     session.boot = BootResult.from_dict(payload.get("boot"))
 
@@ -295,6 +302,10 @@ def ingest_results(session_id: str, payload: dict, store: SessionStore | None = 
         source=session.source or "github",
     )
     session.crash_preview = preview.to_dict()
+    if session.doctor_plan and session.doctor_plan["projects"]:
+        session.doctor_plan.pop("baseline", None)
+        session.doctor_plan.pop("preview_summary", None)
+        doctor.apply_report(session, doctor.analyze(session.doctor_plan, session.fingerprint))
     session.status = "complete"
     session.updated_at = _now()
     store.update(session)
@@ -449,10 +460,12 @@ def hydrate_local_session(
         snippets,
         origin=f"local:{path}",
     )
+    toolchains.detect(req, files, tree_paths)
     pkgs = extract_packages_from_snippets(snippets, req.runtime)
-    if pkgs:
+    if pkgs and req.runtime in ("python", "node"):
         req.packages = sorted(set(req.packages or []) | set(pkgs))
     session.requirements = req
+    session.doctor_plan = doctor.graph(files)
     session.analysis_snippets = {k: v[:2000] for k, v in list(snippets.items())[:8]}
     session.status = "awaiting_agent"
     session.updated_at = _now()

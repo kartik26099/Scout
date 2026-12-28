@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -217,6 +218,16 @@ def run_session_check(
 
     print("1/4 Fingerprinting this machine...")
     fingerprint = fingerprint_machine(req)
+    if is_local and local_path and "tsc" in fingerprint["versions"]:
+        # A local TypeScript compiler takes precedence over a global installation.
+        ts = Path(local_path) / "node_modules" / "typescript" / "package.json"
+        try:
+            if ts.is_file() and ts.stat().st_size < 100_000:
+                version = json.loads(ts.read_text(encoding="utf-8"))["version"]
+                if re.fullmatch(r"\d+\.\d+\.\d+", version):
+                    fingerprint["versions"]["tsc"] = "local TypeScript " + version
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
     _print_fingerprint(fingerprint)
 
     install = dict(prev_install)
@@ -558,7 +569,7 @@ def run_local_folder_check(
             {
                 "local_path": str(folder),
                 "files": files,
-                "tree_paths": tree_paths[:500],
+                "tree_paths": tree_paths[:2000],
             },
         )
     except Exception as exc:
@@ -600,6 +611,9 @@ def collect_local_project(folder: Path) -> tuple[dict[str, str], list[str]]:
         "go.mod",
         "Cargo.toml",
         "manage.py",
+        "build.gradle.kts", ".java-version", "rust-toolchain.toml", "global.json",
+        "composer.json", "Gemfile", ".ruby-version", "pubspec.yaml", "Package.swift",
+        ".swift-version", "renv.lock", "DESCRIPTION", "tsconfig.json", "CMakeLists.txt",
         "pom.xml",
         "build.gradle",
     }
@@ -614,22 +628,20 @@ def collect_local_project(folder: Path) -> tuple[dict[str, str], list[str]]:
             tree_paths.append(rel)
             lower = name.lower()
             should_read = (
-                name in MANIFEST_CANDIDATES
+                name in MANIFEST_CANDIDATES or lower.endswith(".csproj")
                 or lower in {b.lower() for b in basename_hits}
                 or lower.endswith((".toml", ".yml", ".yaml"))
                 and any(k in lower for k in ("docker", "compose", "environment"))
             )
             if should_read:
                 try:
-                    text = (folder / rel).read_text(encoding="utf-8", errors="replace")[:20000]
+                    limit = 1_000_000 if name == "package-lock.json" else 20000
+                    with (folder / rel).open(encoding="utf-8", errors="replace") as stream:
+                        text = stream.read(limit)
                 except Exception:
                     continue
                 files[rel] = text
-                # Also expose top-level basename for the parser (first wins = nearest root)
-                if name not in files and rel.count("/") <= 1:
-                    files[name] = text
-                elif name not in files:
-                    files[name] = text
+                # Keep real relative paths. Synthetic root aliases merge unrelated projects.
             elif name.endswith((".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs")) and rel.count("/") <= 3:
                 if len([k for k in files if k.endswith((".py", ".js", ".ts", ".tsx", ".jsx"))]) < 60:
                     try:
@@ -644,7 +656,9 @@ def collect_local_project(folder: Path) -> tuple[dict[str, str], list[str]]:
         direct = folder / name
         if direct.is_file():
             try:
-                files[name] = direct.read_text(encoding="utf-8", errors="replace")[:20000]
+                if name not in files:
+                    with direct.open(encoding="utf-8", errors="replace") as stream:
+                        files[name] = stream.read(1_000_000 if name == "package-lock.json" else 20000)
             except Exception:
                 pass
     return files, tree_paths
@@ -738,7 +752,7 @@ def run_sidecar(*, port: int, default_api: str, agent_code: str = "") -> int:
                         files, tree_paths = collect_local_project(workdir.resolve())
                         api_post(
                             f"{default_api}/sessions/{sid}/hydrate",
-                            {"files": files, "tree_paths": tree_paths[:500]},
+                            {"files": files, "tree_paths": tree_paths[:2000]},
                         )
                     elif row.get("needs_hydrate") and local_path:
                         raise FileNotFoundError(f"folder not found on this PC: {local_path}")
@@ -895,7 +909,7 @@ def run_sidecar(*, port: int, default_api: str, agent_code: str = "") -> int:
                     payload = {
                         "local_path": str(target.resolve()),
                         "files": files,
-                        "tree_paths": tree_paths[:500],
+                        "tree_paths": tree_paths[:2000],
                         "agent_code": code,
                     }
                     session = api_post(f"{api}/sessions/local", payload)
@@ -960,6 +974,8 @@ def probe_imports(workdir: Path | None, req: dict) -> dict:
     """
     runtime = (req.get("runtime") or "").lower()
     packages = [str(p) for p in (req.get("packages") or []) if p]
+    if runtime and runtime not in ("python", "node"):
+        return {"imports": {}, "runtime": runtime}
     if workdir and workdir.is_dir() and not packages:
         packages = _scan_packages_from_folder(workdir, runtime)
     packages = packages[:12]
@@ -1066,6 +1082,60 @@ def _scan_packages_from_folder(folder: Path, runtime: str) -> list[str]:
     return sorted(names)[:12]
 
 
+# Only locally defined executables and flags may be used for a toolchain probe.
+VERSION_COMMANDS = {
+    "java": ("javac -version",), "go": ("go version",), "rustc": ("rustc --version",),
+    "dotnet": ("dotnet --version",), "php": ("php -n --version",), "ruby": ("ruby --version",),
+    "kotlin": ("kotlinc -version",), "dart": ("dart --version",),
+    "flutter": ("flutter --version --machine",), "swift": ("swift --version",),
+    "r": ("Rscript --version", "R --version"), "tsc": ("tsc --version",),
+    "c": ("gcc --version", "clang --version", "cc --version", "cl"),
+    "cpp": ("g++ --version", "clang++ --version", "c++ --version", "cl"),
+}
+
+
+def toolchain_versions(req: dict) -> dict:
+    versions = {}
+    for item in req.get("toolchains") or []:
+        key = item.get("key")
+        if key not in VERSION_COMMANDS or key in versions:
+            continue
+        versions[key] = None
+        for command in VERSION_COMMANDS[key]:
+            args = command.split()
+            exe = resolve_cmd(args[0])
+            if not exe:
+                continue
+            versions[key] = "Version unknown"
+            try:
+                proc = subprocess.run([exe, *args[1:]], capture_output=True, text=True,
+                                      encoding="utf-8", errors="replace", timeout=12,
+                                      stdin=subprocess.DEVNULL)
+                text = proc.stdout + "\n" + proc.stderr
+                if proc.returncode and args[0] != "cl":
+                    continue
+                if key == "flutter":
+                    text = json.loads(proc.stdout)["frameworkVersion"]
+                if key == "kotlin":
+                    text = next((s for s in text.splitlines() if "kotlinc" in s), "")
+                line = next((s for s in text.splitlines() if re.search(r"\d+\.\d+", s)), "")
+                match = re.search(r"\d+(?:\.\d+){1,2}", line)
+                if not match:
+                    continue
+                versions[key] = args[0] + " " + match.group()
+                std = item.get("constraint")
+                if key in ("c", "cpp") and std in ("89", "90", "99", "98", "03", "11", "14", "17", "20", "23", "26") and args[0] != "cl":
+                    lang = "c" if key == "c" else "c++"
+                    check = subprocess.run([exe, "-x", lang, "-std=" + lang + std,
+                                            "-fsyntax-only", "-"], input="int main(void){return 0;}",
+                                           text=True, capture_output=True, timeout=5)
+                    versions[key + "_standard"] = "no" if check.returncode else "yes"
+                break
+            except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+                continue
+    return versions
+
+
 def fingerprint_machine(req: dict) -> dict:
     _refresh_host_path()
     python_ver = (
@@ -1144,6 +1214,7 @@ def fingerprint_machine(req: dict) -> dict:
         "npm": npm,
         "git": git_ver,
         "docker": cmd_version(["docker", "--version"]),
+        "versions": toolchain_versions(req),
         "tools": tools,
         "env_vars_present": present,
         "env_vars_missing": missing,

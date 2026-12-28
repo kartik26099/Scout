@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useMemo, useState, type ReactNode } from "react";
 import AgentStatus from "./components/AgentStatus";
 import BlockerList from "./components/BlockerList";
+import DependencyDoctor from "./components/DependencyDoctor";
 import CompatTable from "./components/CompatTable";
 import CrashTimeline from "./components/CrashTimeline";
 import Landing from "./components/Landing";
@@ -461,6 +462,9 @@ export default function App() {
                       : "—"
                   }
                 />
+                {session.fingerprint.runtime_checks?.map(check => (
+                  <Fact key={check.need} label={check.need} value={check.have} />
+                ))}
                 <Fact label="Python" value={session.fingerprint.python || "missing"} />
                 <Fact label="Node" value={session.fingerprint.node || "missing"} />
                 <Fact label="npm" value={session.fingerprint.npm || "missing"} />
@@ -529,6 +533,11 @@ export default function App() {
             ) : null}
           </div>
 
+          {session?.doctor && session.status === "complete" ? (
+            <DependencyDoctor key={session.session_id} report={session.doctor} sessionId={session.session_id}
+              onResult={result => setSession(current => current?.session_id === result.session_id ? result : current)} />
+          ) : null}
+
           {session?.crash_preview?.frames?.length ? (
             <div className="panel p-6 md:p-8">
               <CrashTimeline preview={session.crash_preview} />
@@ -557,8 +566,14 @@ export default function App() {
               ) : null}
               <ul className="mt-4 space-y-2 font-mono text-xs text-ink-800">
                 <li>runtime {describeRuntime(session)}</li>
-                <li>install {session.requirements.install_command || "none"}</li>
-                <li>start {session.requirements.start_command || "none"}</li>
+                {session.requirements.toolchains?.length && !["python", "node"].includes(session.requirements.runtime ?? "") ? (
+                  <li>Toolchain scan only. Dependencies and startup remain unverified.</li>
+                ) : (
+                  <>
+                    <li>install {session.requirements.install_command || "none"}</li>
+                    <li>start {session.requirements.start_command || "none"}</li>
+                  </>
+                )}
                 {session.requirements.packages?.length ? (
                   <li>packages {session.requirements.packages.slice(0, 8).join(", ")}</li>
                 ) : null}
@@ -764,6 +779,12 @@ function headline(
 function describeRuntime(session: Session): string {
   const req = session.requirements;
   if (!req) return "unknown";
+  if (req.toolchains?.length) {
+    const labels = req.toolchains.map(t => t.label);
+    if (req.runtime === "node") labels.unshift("Node.js");
+    if (req.runtime === "python") labels.unshift("Python");
+    return labels.join(" + ");
+  }
   const want = [req.runtime, req.runtime_constraint || req.runtime_version]
     .filter(Boolean)
     .join(" ");

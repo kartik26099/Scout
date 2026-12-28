@@ -65,12 +65,16 @@ function buildRows(req: Requirements, fp: Fingerprint): Row[] {
       have: fp.npm || fp.tools?.find((t) => /npm|yarn|pnpm/i.test(t)) || (fp.node ? "via node" : "missing"),
       status: fp.node || fp.npm ? "ok" : "gap",
     });
-  } else {
+  } else if (!fp.runtime_checks?.length) {
     rows.push({
       need: `Runtime: ${runtime}`,
       have: fp.python || fp.node || "unknown",
       status: "warn",
     });
+  }
+
+  for (const check of fp.runtime_checks ?? []) {
+    rows.push({ need: check.need + " · " + check.source, have: check.have, status: check.status });
   }
 
   rows.push({
@@ -122,8 +126,8 @@ const TONE: Record<Row["status"], string> = {
 
 const LABEL: Record<Row["status"], string> = {
   ok: "OK",
-  gap: "INSTALL",
-  warn: "CONFIG",
+  gap: "GAP",
+  warn: "CHECK",
   na: "—",
 };
 
@@ -134,6 +138,7 @@ type Props = {
 
 export default function CompatTable({ requirements, fingerprint }: Props) {
   const empty =
+    !fingerprint?.runtime_checks?.length &&
     !fingerprint?.python &&
     !fingerprint?.node &&
     !fingerprint?.git &&
@@ -153,7 +158,7 @@ export default function CompatTable({ requirements, fingerprint }: Props) {
     <div>
       <p className="section-label">Your PC vs this repo</p>
       <p className="mt-2 text-sm text-ink-700">
-        Software gaps first. Env vars are config — not winget installs.
+        Check each required tool against the version your laptop reported.
       </p>
       <div className="mt-4 overflow-x-auto">
         <table className="w-full border-collapse font-mono text-xs">
