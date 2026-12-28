@@ -111,4 +111,9 @@ def compare(session, payload):
             if sum(rank(r) == rank(top) for r in eligible) == 1:
                 top["best"] = True
     notes = payload.get("notes")
-    return dict(items=results, notes=[s for s in notes if isinstance(s, str)] if isinstance(notes, list) else [])
+    report = dict(items=results, notes=[s for s in notes if isinstance(s, str)] if isinstance(notes, list) else [])
+    if session.target_path:
+        for field in ("destination", "destination_error"):
+            if isinstance(payload.get(field), str):
+                report[field] = payload[field]
+    return report

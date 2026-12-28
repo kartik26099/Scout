@@ -51,6 +51,8 @@ export type Fingerprint = {
 };
 
 export type InstallResult = {
+  destination?: string | null;
+  attempt_id?: string | null;
   attempted: boolean;
   ok?: boolean | null;
   logs?: string;
@@ -102,6 +104,8 @@ export type DoctorReport = {
 };
 
 export type EnvironmentReport = {
+  destination?: string;
+  destination_error?: string;
   notes: string[];
   items: {
     location: string;

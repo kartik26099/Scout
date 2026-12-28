@@ -353,7 +353,7 @@ def build_crash_preview(
             add(
                 "ok",
                 "Dependencies installed",
-                "Sandboxed install succeeded after clone",
+                "Dependency installation succeeded after clone",
                 category="install",
             )
         elif missing:

@@ -118,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--install",
         action="store_true",
-        help="Also run sandboxed dependency install (off by default — UI asks per item)",
+        help="Install dependencies in the selected destination, or temporarily for GitHub scans without a destination",
     )
     parser.add_argument(
         "--boot",
@@ -172,6 +172,8 @@ def run_session_check(
     install_timeout: int = 180,
     boot_wait: int = 10,
     local_workdir: Path | None = None,
+    target_approval: dict | None = None,
+    via_http: bool = False,
 ) -> int:
     """Fingerprint this machine. Install/boot only run when skip_* is False (user approved)."""
     print("== Setup Readiness Agent ==")
@@ -193,6 +195,13 @@ def run_session_check(
 
     req = session.get("requirements") or {}
     repo_url = session.get("repo_url") or session.get("repoUrl")
+    persistent = session.get("source") == "github" and bool(session.get("target_path"))
+    if target_approval is not None and (not persistent or
+            target_approval.get("target_path") != session.get("target_path") or
+            target_approval.get("repo_url") != repo_url):
+        raise ValueError("Target or repository changed. Scan again before installing.")
+    if persistent and via_http and not skip_install and not target_approval:
+        raise ValueError("Use the target installation approval button.")
     local_path = session.get("local_path") or (str(local_workdir) if local_workdir else None)
     is_local = (session.get("source") == "local") or (
         local_path is not None and str(repo_url or "").startswith("local://")
@@ -242,6 +251,16 @@ def run_session_check(
     try:
         if skip_install:
             print("\n2/4 Skipping dependency install (waiting for your approval in the UI)")
+        elif persistent:
+            print(f"Installing into {target}")
+            install = install_target(session, install_timeout, (target_approval or {}).get("destination"))
+            install["attempt_id"] = (target_approval or {}).get("attempt_id")
+            boot = {"attempted": False, "ok": None}
+            if install.get("destination"):
+                print(f"Saved checkout: {install['destination']}")
+                environment_report = scan_environments(target, session.get("environment_packages") or {})
+            if not install["ok"]:
+                print(_tail(install["logs"], 8))
         elif is_local:
             workdir = Path(local_path or local_workdir or ".")
             if not workdir.is_dir():
@@ -295,6 +314,19 @@ def run_session_check(
 
         if skip_boot:
             print("\n4/4 Skipping boot (waiting for your approval in the UI)")
+        elif persistent and install.get("ok"):
+            try:
+                checkout, verified = target_destination({**session, "install": install})
+                if not verified:
+                    raise ValueError("Saved checkout missing. Install it again before starting.")
+                if req.get("runtime") == "python" and not (checkout / ".venv").exists() and (checkout / "backend/.venv").is_dir():
+                    checkout = checkout / "backend"
+                elif req.get("runtime") == "node" and not (checkout / "package.json").exists() and (checkout / "frontend/package.json").is_file():
+                    checkout = checkout / "frontend"
+                _safe_destination(checkout)
+                boot = run_boot(checkout, req, wait=boot_wait, persistent=True)
+            except (ValueError, OSError) as exc:
+                boot = {"attempted": True, "ok": False, "logs": str(exc), "health": str(exc)}
         elif install.get("ok") and workdir is not None:
             print("\n4/4 Starting the app to verify it is actually alive...")
             boot = run_boot(workdir, req, wait=boot_wait)
@@ -366,6 +398,12 @@ def run_session_check(
 
     payload = {"fingerprint": fingerprint, "install": install, "boot": boot, "probe": probe}
     if environment_report is not None:
+        if persistent:
+            try:
+                destination, _ = target_destination({**session, "install": install})
+                environment_report["destination"] = str(destination)
+            except (OSError, ValueError) as exc:
+                environment_report["destination_error"] = str(exc)
         payload["environments"] = environment_report
     print("\nPosting results to the dashboard...")
     try:
@@ -390,7 +428,7 @@ def run_session_check(
                 print(f"         would see: {fr.get('would_see')[:100]}")
     else:
         print("Results posted. Watch the dashboard for the score.")
-    return 0
+    return 1 if persistent and not skip_install and not install.get("ok") else 0
 
 
 def run_approved_action(
@@ -408,7 +446,7 @@ def run_approved_action(
         "install-unverified",
         "install-failed",
     }:
-        code = run_session_check(session_id, api=api, skip_install=False, skip_boot=True)
+        code = run_session_check(session_id, api=api, skip_install=False, skip_boot=True, via_http=True)
         return {"ok": code == 0, "action": "deps"}
 
     if action in {"boot", "boot-unverified", "boot-failed"} or blocker_id in {
@@ -1012,6 +1050,11 @@ def run_sidecar(*, port: int, default_api: str, agent_code: str = "") -> int:
                 self._json(400, {"error": "invalid json"})
                 return
             path = self.path.split("?")[0]
+            if path in {"/run", "/local", "/approve"}:
+                origin = self.headers.get("Origin")
+                if origin and origin not in {default_api, "http://127.0.0.1:5173", "http://localhost:5173"}:
+                    self._json(403, {"error": "Use the paired Scout website."})
+                    return
             if path == "/run":
                 session_id = (body.get("session_id") or body.get("sessionId") or "").strip()
                 api = (body.get("api") or default_api).rstrip("/")
@@ -1037,6 +1080,7 @@ def run_sidecar(*, port: int, default_api: str, agent_code: str = "") -> int:
                             api=api,
                             skip_install=bool(skip_install),
                             skip_boot=bool(skip_boot),
+                            via_http=True,
                         )
                         with lock:
                             jobs[session_id] = "done"
@@ -1046,6 +1090,60 @@ def run_sidecar(*, port: int, default_api: str, agent_code: str = "") -> int:
 
                 threading.Thread(target=_job, daemon=True).start()
                 self._json(202, {"status": "started", "session_id": session_id, "mode": "fingerprint"})
+                return
+
+            if path == "/approve-target":
+                origin = self.headers.get("Origin")
+                allowed = {default_api}
+                if default_api.startswith(("http://127.0.0.1:", "http://localhost:")):
+                    allowed.update({"http://127.0.0.1:5173", "http://localhost:5173"})
+                if (origin and origin not in allowed) or self.headers.get_content_type() != "application/json":
+                    self._json(403, {"error": "Use the paired Scout website."})
+                    return
+                sid = str(body.get("session_id", ""))
+                attempt = str(body.get("attempt_id", ""))
+                if (body.get("approved") is not True or not re.fullmatch(r"[a-f0-9]{32}", sid)
+                        or not re.fullmatch(r"[a-f0-9-]{36}", attempt)):
+                    self._json(400, {"error": "Missing install approval or invalid session."})
+                    return
+                key = "target:" + sid
+                with lock:
+                    if jobs.get(key) == "running":
+                        self._json(409, {"error": "Installation already running for this session."})
+                        return
+                    jobs[key] = "running"
+                try:
+                    # The agent uses its own configured API and verifies the approved selection.
+                    approved_session = api_get(f"{default_api}/sessions/{sid}")
+                    if (approved_session.get("agent_code") and default_api.startswith("https:")
+                            and approved_session["agent_code"] != code):
+                        raise ValueError("This scan belongs to another agent. Reconnect and scan again.")
+                    if (approved_session.get("target_path") != body.get("target_path")
+                            or approved_session.get("repo_url") != body.get("repo_url")
+                            or approved_session.get("source") != "github"
+                            or not approved_session.get("target_path")):
+                        raise ValueError("The selected repository or destination changed. Scan again.")
+                    dest, _ = target_destination(approved_session)
+                    if str(dest) != body.get("destination"):
+                        raise ValueError("The installation path changed. Please run a fresh scan.")
+                except Exception as exc:
+                    with lock:
+                        jobs.pop(key, None)
+                    self._json(400, {"error": str(exc)})
+                    return
+
+                def _target_job() -> None:
+                    try:
+                        run_session_check(sid, api=default_api, skip_install=False, skip_boot=True,
+                                          via_http=True, target_approval=body)
+                    except Exception as exc:
+                        print(f"Target install failed: {exc}", file=sys.stderr)
+                    finally:
+                        with lock:
+                            jobs.pop(key, None)
+
+                threading.Thread(target=_target_job, daemon=True).start()
+                self._json(202, {"status":"started", "attempt_id":attempt})
                 return
 
             if path == "/approve":
@@ -1118,6 +1216,7 @@ def run_sidecar(*, port: int, default_api: str, agent_code: str = "") -> int:
                         skip_install=bool(skip_install),
                         skip_boot=bool(skip_boot),
                         local_workdir=target.resolve(),
+                        via_http=True,
                     )
 
                 threading.Thread(target=_continue, daemon=True).start()
@@ -1458,9 +1557,10 @@ def _git_fallback_path() -> str | None:
     return None
 
 
-def run_install(repo: Path, req: dict, timeout: int) -> dict:
+def run_install(repo: Path, req: dict, timeout: int, *, persistent: bool = False) -> dict:
     # mkdtemp + git clone: empty dir causes clone to fail. Handle both layouts.
-    repo = _repo_root(repo)
+    if not persistent:
+        repo = _repo_root(repo)
     runtime = (req.get("runtime") or req.get("language") or "").lower()
     command = req.get("install_command")
     logs = []
@@ -1470,11 +1570,18 @@ def run_install(repo: Path, req: dict, timeout: int) -> dict:
     env["NPM_CONFIG_AUDIT"] = "false"
 
     try:
-        if runtime in {"python", "py"} or (repo / "requirements.txt").exists() or (repo / "pyproject.toml").exists():
-            venv = repo / ".setup-check"
+        if runtime in {"python", "py"} or (not persistent and (
+                (repo / "requirements.txt").exists() or (repo / "pyproject.toml").exists())):
+            venv = repo / (".venv" if persistent else ".setup-check")
+            if persistent:
+                for var in ("PYTHONHOME", "PYTHONPATH", "PIP_TARGET", "PIP_PREFIX", "PIP_USER", "PIP_ROOT"):
+                    env.pop(var, None)
+                env["PIP_CONFIG_FILE"] = os.devnull
+                env["PIP_REQUIRE_VIRTUALENV"] = "1"
             logs.append(f"$ {sys.executable} -m venv {venv}")
             r = subprocess.run(
-                [sys.executable, "-m", "venv", str(venv)],
+                [sys.executable, "-I", "-m", "venv", str(venv)],
+                env=env,
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -1496,6 +1603,11 @@ def run_install(repo: Path, req: dict, timeout: int) -> dict:
             return _run_install_cmd(cmd, repo, logs, timeout, env)
 
         if runtime in {"node", "javascript", "typescript"} or (repo / "package.json").exists():
+            if persistent:
+                for key in list(env):
+                    if key.lower() in {"npm_config_global", "npm_config_prefix", "npm_config_location", "node_path"}:
+                        env.pop(key)
+                env["NPM_CONFIG_GLOBAL"] = "false"
             if (repo / "pnpm-lock.yaml").exists() and resolve_cmd("pnpm"):
                 cmd = [resolve_cmd("pnpm") or "pnpm", "install", "--ignore-scripts"]
                 return _run_install_cmd(cmd, repo, logs, timeout, env)
@@ -1511,6 +1623,8 @@ def run_install(repo: Path, req: dict, timeout: int) -> dict:
             if not npm:
                 return _install_result(True, False, 127, "npm is not on PATH", "npm install")
             cmd = [npm, "install", "--ignore-scripts", "--no-audit", "--no-fund"]
+            if persistent:
+                cmd.extend(["--global=false", "--prefix", "."])
             if WINDOWS and npm.lower().endswith((".cmd", ".bat")):
                 return _run_install_cmd(
                     subprocess.list2cmdline(cmd),
@@ -1542,8 +1656,9 @@ def run_install(repo: Path, req: dict, timeout: int) -> dict:
         return _install_result(True, False, 1, f"{chr(10).join(logs)}\n{exc}", command)
 
 
-def run_boot(repo: Path, req: dict, wait: int) -> dict:
-    repo = _repo_root(repo)
+def run_boot(repo: Path, req: dict, wait: int, *, persistent: bool = False) -> dict:
+    if not persistent:
+        repo = _repo_root(repo)
     command = req.get("start_command")
     port = req.get("health_port")
     path = req.get("health_path") or "/"
@@ -1574,7 +1689,12 @@ def run_boot(repo: Path, req: dict, wait: int) -> dict:
     env.setdefault("PYTHONUNBUFFERED", "1")
     env.setdefault("PORT", str(port or 8000))
     # Prefer the sandbox venv interpreter for Python apps
-    venv_py = _venv_bin(repo / ".setup-check", "python")
+    venv_py = _venv_bin(repo / (".venv" if persistent else ".setup-check"), "python")
+    if persistent and venv_py.exists():
+        env["VIRTUAL_ENV"] = str(repo / ".venv")
+        env["PATH"] = str(venv_py.parent) + os.pathsep + env.get("PATH", "")
+        if command.startswith(sys.executable + " "):
+            command = "python " + command[len(sys.executable) + 1:]
     launch = command
     if venv_py.exists() and command.startswith("python "):
         launch = f'"{venv_py}" {command[len("python "):]}'
@@ -1681,12 +1801,100 @@ def _venv_bin(venv: Path, name: str) -> Path:
     return venv / "bin" / name
 
 
+def _safe_destination(path: Path) -> None:
+    if (not path.is_absolute() or path == Path(path.anchor) or ".." in path.parts
+            or str(path).startswith(("\\\\", "//"))):
+        raise ValueError("Choose an absolute local project path, not a drive root or network share.")
+    for part in (*reversed(path.parents), path):
+        if part.is_symlink() or (WINDOWS and part.exists() and part.lstat().st_file_attributes & 0x400):
+            raise ValueError("Choose a real directory, without linked folders or junctions.")
+        if part.exists() and not part.is_dir():
+            raise ValueError(f"Not a directory: {part}")
+
+
+def target_destination(session: dict) -> tuple[Path, bool]:
+    """An existing nonempty checkout is reusable only by the session that created it."""
+    url = session.get("repo_url") or ""
+    match = re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/([A-Za-z0-9_.-]+)", url)
+    if not match or match[1] in (".", "..") or match[1].endswith("."):
+        raise ValueError("Expected a public GitHub repository URL.")
+    root = Path(session["target_path"])
+    _safe_destination(root)
+    if any(part.lower() in {".git", ".venv", "node_modules"} for part in root.parts) or (
+            (root / "pyvenv.cfg").is_file() or (root / "conda-meta").is_dir()):
+        raise ValueError("Select the project folder outside the environment or Git metadata directory.")
+    child = root / match[1]
+    previous = (session.get("install") or {}).get("destination")
+    if previous:
+        dest = Path(previous)
+        if dest not in (root, child):
+            raise ValueError("The saved checkout is outside the selected folder.")
+        _safe_destination(dest)
+        if dest.exists():
+            _safe_destination(dest / ".git")
+            receipt = dest / ".git" / "scout-session"
+            if (receipt.is_symlink() or not receipt.is_file() or
+                    receipt.read_text(encoding="utf-8") != session["session_id"] + "\n" + url):
+                raise ValueError("Could not verify this checkout. Choose a new empty destination.")
+            return dest, True
+    dest = child if root.is_dir() and any(root.iterdir()) else root
+    _safe_destination(dest)
+    if dest.exists() and any(dest.iterdir()):
+        raise ValueError(f"{dest} already contains files. Choose an empty folder or use Local folder.")
+    return dest, False
+
+
+def install_target(session: dict, timeout: int, approved_path: str | None = None) -> dict:
+    """Persist approved project dependencies. Never remove or reset a selected directory."""
+    checkout = None
+    try:
+        dest, reuse = target_destination(session)
+        if approved_path and approved_path != str(dest):
+            raise ValueError("Destination changed since the scan. Check the folder and rescan.")
+        if not reuse:
+            dest.mkdir(parents=True, exist_ok=True)
+            logs, ok = git_clone(session["repo_url"], str(dest))
+            if not ok:
+                return _install_result(True, False, 1, logs, "git clone")
+            marker = dest / ".git" / "scout-session"
+            with marker.open("x", encoding="utf-8") as f:
+                f.write(session["session_id"] + "\n" + session["repo_url"])
+        checkout = str(dest)
+        steps = []
+        for folder in (dest, dest / "backend", dest / "frontend"):
+            if not folder.exists():
+                continue
+            _safe_destination(folder)
+            for name in ("requirements.txt", "pyproject.toml", "package.json", ".venv", "node_modules"):
+                entry = folder / name
+                if entry.is_symlink() or (WINDOWS and entry.exists() and entry.lstat().st_file_attributes & 0x400):
+                    raise ValueError(f"Refusing linked installation path: {entry}")
+            if not reuse and any((folder / name).exists() for name in (".venv", "node_modules")):
+                raise ValueError("Clone contains a prebuilt dependency folder. Inspect it manually before installing.")
+            if (folder / "requirements.txt").is_file() or (folder / "pyproject.toml").is_file():
+                steps.append((folder, "python"))
+            if (folder / "package.json").is_file():
+                steps.append((folder, "node"))
+        if not steps:
+            raise ValueError("Clone saved. No supported manifest in the root, backend or frontend folder.")
+        output = []
+        for folder, runtime in steps:
+            result = run_install(folder, {"runtime": runtime}, timeout, persistent=True)
+            output.append(f"{folder} ({runtime})\n" + result["logs"])
+            if not result["ok"]:
+                break
+        result["logs"] = _cap("\n".join(output))
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        result = _install_result(True, False, 1, str(exc), "Install in target folder")
+    result["destination"] = checkout or (session.get("install") or {}).get("destination")
+    return result
+
+
 def git_clone(repo_url: str, dest: str) -> tuple[str, bool]:
-    """Clone into dest. mkdtemp already created dest, so clone into a subfolder first
-    or remove dest and let git create it."""
+    """Git accepts an empty directory and refuses to overwrite a nonempty one."""
     parent = str(Path(dest))
-    # git clone refuses non-empty dirs; rmtree + clone
-    shutil.rmtree(parent, ignore_errors=True)
+    if Path(dest).exists() and any(Path(dest).iterdir()):
+        return "Destination is no longer empty. No files changed.", False
     proc = subprocess.run(
         ["git", "clone", "--depth", "1", repo_url, parent],
         capture_output=True,

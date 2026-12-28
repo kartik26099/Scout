@@ -196,7 +196,7 @@ def _score_tooling(req: Requirements, fp: Fingerprint, blockers: list[Blocker]) 
                 id="git-missing",
                 title="git is not installed",
                 severity="critical",
-                evidence="The agent needs git to clone the repo into a sandbox",
+                evidence="The agent needs Git to clone the repository",
                 fix="Install Git (https://git-scm.com) and reopen the terminal",
             )
         )
@@ -344,7 +344,7 @@ def _score_install(
     blockers.append(
         Blocker(
             id="install-failed",
-            title="Sandboxed install failed",
+            title="Dependency installation failed",
             severity="critical",
             evidence=(ins.diagnosis or (ins.logs or "")[-400] or "non-zero exit"),
             fix=ins.diagnosis or "See the install log and match the required runtime version",

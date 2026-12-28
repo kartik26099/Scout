@@ -73,6 +73,8 @@ class Fingerprint:
 
 @dataclass
 class InstallResult:
+    destination: str | None = None
+    attempt_id: str | None = None
     attempted: bool = False
     ok: bool | None = None
     exit_code: int | None = None

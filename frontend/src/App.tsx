@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useMemo, useState, type ReactNode } from "react";
 import AgentStatus from "./components/AgentStatus";
 import BlockerList from "./components/BlockerList";
+import TargetInstall from "./components/TargetInstall";
 import EnvironmentComparison from "./components/EnvironmentComparison";
 import DependencyDoctor from "./components/DependencyDoctor";
 import CompatTable from "./components/CompatTable";
@@ -391,7 +392,7 @@ export default function App() {
                   <span className="mt-2 block text-xs leading-5 text-ink-600">
                     Paste a full folder path to compare existing environments before cloning.
                     Scout sends the path and matching package metadata to the server.
-                    This check leaves the folder unchanged.
+                    Scanning is read-only. You can approve a permanent install after reviewing the destination.
                   </span>
                 </label>
                 <button
@@ -543,6 +544,11 @@ export default function App() {
             ) : null}
           </div>
 
+          {session?.target_path && session.status === "complete" && (
+            <TargetInstall key={session.session_id} session={session}
+              onResult={result => setSession(current => current?.session_id === result.session_id ? result : current)} />
+          )}
+
           {session?.environments && session.status === "complete" && (
             <EnvironmentComparison report={session.environments} path={session.target_path || session.local_path} />
           )}
@@ -612,7 +618,8 @@ export default function App() {
                 key={`${session.session_id}-${session.score.percent}-${(session.score.blockers || [])
                   .map((b) => b.id)
                   .join(",")}`}
-                blockers={session.score.blockers || []}
+                blockers={(session.score.blockers || []).filter(b =>
+                  !session.target_path || !["install-unverified", "install-failed"].includes(b.id))}
                 sessionId={session.session_id}
                 onApprove={onApproveBlocker}
               />

@@ -51,7 +51,7 @@ export default function BlockerList({ blockers, sessionId, onApprove }: BlockerL
 
   if (!blockers.length) {
     return (
-      <p className="text-sm text-ink-500">Nothing to install — this PC already matches the repo.</p>
+      <p className="text-sm text-ink-500">No additional system blockers reported.</p>
     );
   }
   const software = problems.filter((b) => b.id !== "config-env" && !b.id.startsWith("env-"));
