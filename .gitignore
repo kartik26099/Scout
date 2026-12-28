@@ -6,6 +6,7 @@ __pycache__/
 venv/
 .env
 backend/.sessions.json
+backend/.agents.json
 backend/.sessions.json.bak
 
 # Node

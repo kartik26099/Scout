@@ -57,7 +57,7 @@ export default function App() {
   const [bedrockOn, setBedrockOn] = useState<boolean | null>(null);
   const [agentCodeInput, setAgentCodeInput] = useState(() => {
     const saved = getSavedAgentCode();
-    if (saved.length >= 4) return saved;
+    if (/^[a-f0-9]{8,32}$/.test(saved)) return saved;
     const next = generateAgentCode();
     saveAgentCode(next);
     return next;
@@ -86,7 +86,7 @@ export default function App() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const code = (params.get("code") || "").trim().toLowerCase();
-    if (code.length >= 4) {
+    if (/^[a-f0-9]{8,32}$/.test(code)) {
       saveAgentCode(code);
       setAgentCodeInput(code);
       openApp();
@@ -615,11 +615,11 @@ function AgentBootstrap({
 }) {
   const [copied, setCopied] = useState(false);
   const downloadUrl = connectAgentDownloadUrl();
-  const code = agentCodeInput.length >= 4 ? agentCodeInput : "";
+  const code = /^[a-f0-9]{8,32}$/.test(agentCodeInput) ? agentCodeInput : "";
   const command = code ? agentLinkCommand(code) : "";
 
   function ensureCode(): string {
-    if (agentCodeInput.length >= 4) return agentCodeInput;
+    if (/^[a-f0-9]{8,32}$/.test(agentCodeInput)) return agentCodeInput;
     const next = generateAgentCode();
     setAgentCodeInput(next);
     saveAgentCode(next);
@@ -648,7 +648,7 @@ function AgentBootstrap({
       <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm leading-relaxed text-ink-600">
         <li>
           Copy the PowerShell command (code{" "}
-          <span className="font-mono text-sea">{code || "……"}</span>)
+          <span className="break-all font-mono text-sea">{code || "……"}</span>)
         </li>
         <li>Paste in PowerShell — leave that window open</li>
         <li>

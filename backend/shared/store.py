@@ -214,6 +214,11 @@ def _from_dynamo(value: Any) -> Any:
 
 
 def get_store() -> SessionStore:
+    if os.environ.get("SCOUT_DATABASE_URL"):
+        from .postgres_store import PostgresStore
+        return PostgresStore(os.environ["SCOUT_DATABASE_URL"])
+    if os.environ.get("RENDER_EXTERNAL_URL"):
+        raise RuntimeError("Set SCOUT_DATABASE_URL on Render")
     if os.environ.get("SESSIONS_TABLE"):
         return DynamoStore()
     return FileStore()

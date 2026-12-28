@@ -1,6 +1,6 @@
 import type { Fingerprint, Session } from "./types";
 
-export const API_BASE = (import.meta.env.VITE_API_URL || "http://127.0.0.1:8787").replace(
+export const API_BASE = (import.meta.env.VITE_API_URL || (import.meta.env.PROD ? window.location.origin : "http://127.0.0.1:8787")).replace(
   /\/$/,
   "",
 );
@@ -34,7 +34,7 @@ export function saveAgentCode(code: string) {
 
 /** Short hex code the laptop agent and this browser share. */
 export function generateAgentCode(): string {
-  const bytes = new Uint8Array(4);
+  const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -42,6 +42,7 @@ export function generateAgentCode(): string {
 /** PowerShell one-liner — no .cmd download (avoids Smart App Control blocks). */
 export function agentLinkCommand(code: string): string {
   const c = code.trim().toLowerCase();
+  if (!/^[a-f0-9]{8,32}$/.test(c)) return "";
   // Prefer `py -3` on Windows (avoids Store stub); fall back to python.
   return (
     `irm ${API_BASE}/agent.py -OutFile $env:TEMP\\setup_check.py; ` +
@@ -55,7 +56,7 @@ export function agentLinkCommand(code: string): string {
 export function connectAgentDownloadUrl(): string {
   const ret =
     typeof window !== "undefined" ? window.location.origin + window.location.pathname : "";
-  return `${API_BASE}/agent/connect.cmd?return=${encodeURIComponent(ret || "https://main.d3qwc7ge49pla9.amplifyapp.com")}`;
+  return `${API_BASE}/agent/connect.cmd?return=${encodeURIComponent(ret || "http://127.0.0.1:5173")}`;
 }
 
 async function parseError(res: Response): Promise<string> {

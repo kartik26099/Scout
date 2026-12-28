@@ -1,5 +1,8 @@
 # Scout
 
+For the Render and Supabase deployment, follow [the deployment guide](RENDER.md).
+The AWS links and deployment instructions below describe the original deployment.
+
 ### Will this repo run on *your* laptop — before you waste hours finding out?
 
 **AWS Ship It hackathon · Track: Ship It (deployed on AWS)**  

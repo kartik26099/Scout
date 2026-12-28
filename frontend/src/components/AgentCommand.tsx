@@ -25,7 +25,7 @@ export default function AgentCommand({ session, apiBase }: AgentCommandProps) {
   return (
     <div className="border border-ink-700 bg-ink-900 p-5">
       <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-slate-500">
-        Run on your laptop — not the AWS server
+        Run on your laptop
       </p>
       <p className="mt-2 text-sm text-slate-300">
         The cloud backend never sees this machine. Paste the command in a terminal on the computer that will actually run the repo.
