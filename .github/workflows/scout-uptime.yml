@@ -1,0 +1,40 @@
+name: Scout uptime
+
+on:
+  schedule:
+    - cron: "4,14,24,34,44,54 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/scout-uptime.yml"]
+
+permissions: {}
+
+jobs:
+  readiness:
+    if: github.repository == 'kartik26099/Scout'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check Render and Supabase
+        run: |
+          python3 - <<'PY'
+          import json
+          import time
+          import urllib.request
+
+          url = "https://scout-o1vx.onrender.com/health/ready"
+          for attempt in range(4):
+              try:
+                  with urllib.request.urlopen(url, timeout=45) as response:
+                      result = json.load(response)
+                  if result == {"ok": True, "storage": "postgres"}:
+                      print("Scout is live and the PostgreSQL session table is readable.")
+                      break
+              except (OSError, ValueError) as error:
+                  print(f"Attempt {attempt + 1} failed ({type(error).__name__})", flush=True)
+              if attempt < 3:
+                  time.sleep(30)
+          else:
+              raise SystemExit("Scout readiness check failed. Check Render logs and Supabase status.")
+          PY

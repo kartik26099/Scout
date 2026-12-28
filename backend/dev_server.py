@@ -107,6 +107,16 @@ def health() -> dict:
     }
 
 
+@app.get("/health/ready")
+def readiness_probe() -> dict:
+    """Verify the application can read its session table without exposing stored data."""
+    try:
+        get_session("startup-check")
+    except Exception:
+        raise HTTPException(503, "Session storage unavailable") from None
+    return {"ok": True, "storage": "postgres" if os.environ.get("SCOUT_DATABASE_URL") else "other"}
+
+
 @app.get("/agent.py")
 def agent_script(request: Request) -> PlainTextResponse:
     if not AGENT_FILE.exists():
