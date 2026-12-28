@@ -110,6 +110,7 @@ export type EnvironmentReport = {
   notes: string[];
   items: {
     location: string;
+    env_id?: string | null;
     scope?: "global" | "folder" | "managed" | "working";
     active?: boolean;
     inherits?: boolean;

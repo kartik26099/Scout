@@ -293,4 +293,10 @@ acting on a result.
 
 Link the latest laptop agent and start a fresh project check. Under **Compare environments**, use the package filter or show only gaps. Scout compares direct dependencies separately for each Python and Node project. It checks common global installations, registered Conda environments, managed virtualenvs, and project environments in the selected folder. Without a target, it also checks common project locations under the agent's working directory. Set `SCOUT_ENV_ROOTS` before starting the agent for additional Python environment directories (separate paths with `;` on Windows or `:` on Linux and macOS).
 
-Discovery is bounded to 40 environments and 500 requested packages per ecosystem. The inventory sends project-relevant package versions and environment labels. It does not crawl every drive. Global npm and user-only Python package locations are reference columns. Scout ranks eligible runtimes by direct matches, then fewer unverified packages and isolation. A recommendation does not activate an environment or redirect installation.
+Discovery is bounded to 40 environments and 500 requested packages per ecosystem. The inventory sends project-relevant package versions and environment labels. It does not crawl every drive. Global npm and user-only Python locations are excluded from recommendations. Scout ranks eligible runtimes by direct matches, then fewer unverified packages and isolation. A recommendation does not activate an environment or redirect installation.
+
+### Add missing libraries to an existing environment
+
+Reconnect the current agent and scan again. In **Compare environments**, choose a compatible environment for each project, review the exact local destination and missing registry packages, then approve within five minutes. Allow browser access to the local agent on port 9877. The agent checks the selection again before copying. Global locations affect other projects.
+
+This action adds only missing direct Python wheels or npm libraries. Conda environments receive Python wheels, without using the Conda solver. It skips existing versions, conflicts, unknowns, transitive packages, launchers and installation scripts. Libraries requiring those extras may still need a full setup. Existing files, manifests and lockfiles are preserved. Use the separate project installation flow for a full setup.

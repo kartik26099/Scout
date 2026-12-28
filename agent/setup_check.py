@@ -11,6 +11,7 @@ Served to users as GET {ApiBaseUrl}/agent.py
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -761,7 +762,29 @@ def _global_npm_roots(home: Path):
                 yield entry / ("node_modules" if WINDOWS else "lib/node_modules"), entry.name[1:]
 
 
-def inventory_environments(target, requested, fingerprint, req):
+_INVENTORY_KEY = os.urandom(32)
+
+
+def _install_directory(directory, item):
+    if item["kind"] in ("Python venv", "Conda"):
+        version = re.match(r"\d+\.\d+", item.get("version") or "")
+        if not version:
+            return None
+        directory = next((p for p in (directory / "Lib/site-packages",
+                                       directory / "lib" / ("python" + version.group()) / "site-packages")
+                          if p.is_dir()), None)
+    if directory is None or not item.get("complete") or item["ecosystem"] not in ("python", "npm"):
+        return None
+    if item["ecosystem"] == "npm" and directory.name != "node_modules":
+        return None
+    if item["ecosystem"] == "python" and (directory.parent / "EXTERNALLY-MANAGED").exists():
+        return None
+    if any(not _local_directory(p) for p in (directory, *directory.parents)):
+        return None
+    return directory
+
+
+def inventory_environments(target, requested, fingerprint, req, *, destinations=None):
     """Return relevant package versions only. Other package names stay on the laptop."""
     report = scan_environments(target, requested) if target else {"items": [], "notes": []}
     items = report["items"]
@@ -868,6 +891,20 @@ def inventory_environments(target, requested, fingerprint, req):
     report["notes"] = sorted(notes)
     if not items:
         report["notes"].append("No environments found. Choose a project folder or configure SCOUT_ENV_ROOTS.")
+    # Expose opaque handles. Only a fresh scan in this agent can resolve one to a path.
+    for directory, item in seen.items():
+        try:
+            path = _install_directory(directory, item)
+            if path is None:
+                continue
+            stat = path.stat()
+            identity = str((path, stat.st_dev, stat.st_ino, item["kind"], item.get("version")))
+            handle = hashlib.blake2s(identity.encode(), key=_INVENTORY_KEY, digest_size=16).hexdigest()
+            item["env_id"] = handle
+            if destinations is not None:
+                destinations[handle] = path
+        except OSError:
+            continue
     report["inventory"] = True
     return report
 
@@ -1150,6 +1187,187 @@ def serve_main(argv: list[str]) -> int:
     return run_sidecar(port=args.port, default_api=args.api.rstrip("/"), agent_code=args.code)
 
 
+def missing_specs(eco, row):
+    """Only registry requirements marked definitely absent can become command arguments."""
+    if row["runtime"] in ("unknown", "mismatch") or row["pin_status"] == "mismatch":
+        raise ValueError("Choose a compatible, verified runtime.")
+    specs = {}
+    for check in row["checks"]:
+        if check["status"] != "missing":
+            continue
+        name, need = check["name"], check["need"]
+        parts = need.split(" and ")
+        if eco == "python":
+            spec = "" if need == "any" else ",".join(parts)
+            if (not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,213}", name)
+                    or spec and not re.fullmatch(r"[<>=!~][a-zA-Z0-9.,+!*<>=~-]{0,250}", spec)):
+                raise ValueError("Unsupported Python registry requirement.")
+            specs[name] = name + spec
+        elif eco == "npm":
+            spec = " ".join(parts)
+            if (not re.fullmatch(r"(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]{0,213}", name)
+                    or not re.fullmatch(r"[0-9vVxX*<>=^~|. -]{1,250}", spec)
+                    or len(parts) > 1 and "|" in spec):
+                raise ValueError("Unsupported npm registry requirement.")
+            specs[name] = name + "@" + spec
+        else:
+            raise ValueError("Unsupported package manager.")
+    return specs
+
+
+def _stage_missing(stage, eco, version, specs):
+    # Never execute the selected project's interpreter, configuration or install scripts.
+    if eco == "python":
+        cmd = [sys.executable, "-I", "-m", "pip", "--isolated", "install",
+               "--disable-pip-version-check", "--no-input", "--only-binary=:all:",
+               "--no-deps", "--no-compile", "--target", str(stage), "--python-version", version]
+    else:
+        npm = shutil.which("npm")
+        if not npm:
+            raise ValueError("Install npm first.")
+        cmd = [npm]
+        if WINDOWS:
+            cli = Path(npm).parent / "node_modules/npm/bin/npm-cli.js"
+            if not cli.is_file() or not shutil.which("node"):
+                raise ValueError("Cannot locate the Node npm CLI.")
+            cmd = [shutil.which("node"), str(cli)]
+        (stage / "package.json").write_text('{"private":true}', encoding="utf8")
+        cmd += ["install", "--prefix", str(stage), "--global=false", "--ignore-scripts",
+                "--no-save", "--package-lock=false", "--legacy-peer-deps", "--no-bin-links",
+                "--no-audit", "--no-fund"]
+    env = {k:v for k,v in os.environ.items() if not k.upper().startswith(
+        ("PIP_", "PYTHON", "NPM_CONFIG_", "NODE_OPTIONS"))}
+    env["PIP_CONFIG_FILE"] = os.devnull
+    proc = subprocess.run([*cmd, *specs.values()], cwd=stage, env=env,
+                          capture_output=True, timeout=240, stdin=subprocess.DEVNULL)
+    if proc.returncode:
+        print(proc.stderr.decode(errors="replace")[-2000:], file=sys.stderr)
+        raise ValueError("Package resolution failed. Check the agent terminal. No packages were copied.")
+
+
+def install_missing(destination, eco, version, specs, recheck):
+    """Stage externally and publish only new direct libraries, never replace existing paths."""
+    if not specs:
+        return
+    with tempfile.TemporaryDirectory(prefix="scout-missing-") as tmp:
+        stage = Path(tmp)
+        _stage_missing(stage, eco, version, specs)
+        if eco == "python":
+            found, complete = python_metadata(stage, set(specs))
+            if not complete or set(found) != set(specs):
+                raise ValueError("The wheel metadata did not match the approved packages.")
+            files = [(p, destination / p.name) for p in stage.iterdir()
+                     if p.name not in ("bin", "Scripts", "__pycache__")]
+        else:
+            files = [(stage / "node_modules" / name, destination / name) for name in specs]
+            for source, _ in files:
+                if not _local_directory(source) or not (source / "package.json").is_file():
+                    raise ValueError("A requested npm package was not staged.")
+        recheck()
+        for _, path in files:
+            if path.parent != destination and os.path.lexists(path.parent) and not _local_directory(path.parent):
+                raise ValueError("Linked or invalid npm scope directory.")
+            if os.path.lexists(path):
+                raise ValueError(f"{path.name} already exists. No packages were copied.")
+        created = []
+        try:
+            for source, path in files:
+                if path.parent != destination and not path.parent.exists():
+                    path.parent.mkdir()
+                    created.append(path.parent)
+                if source.is_dir():
+                    path.mkdir()
+                    created.append(path)
+                    shutil.copytree(source, path, dirs_exist_ok=True,
+                                    ignore=shutil.ignore_patterns("node_modules") if eco == "npm" else None)
+                else:
+                    with source.open("rb") as src, path.open("xb") as out:
+                        created.append(path)
+                        shutil.copyfileobj(src, out)
+        except Exception:
+            for path in reversed(created):
+                if path.parent == destination and path.name.startswith("@") and eco == "npm":
+                    try:
+                        path.rmdir()
+                    except OSError:
+                        pass
+                elif path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
+            raise
+
+
+def environment_action(body, api, code, reviews):
+    sid = body.get("session_id", "")
+    handle = body.get("env_id", "")
+    if not re.fullmatch("[a-f0-9]{32}", sid) or not re.fullmatch("[a-f0-9]{32}", handle):
+        raise ValueError("Invalid scan or environment. Scan again.")
+    url = f"{api}/sessions/{sid}"
+    session = api_get(url)
+    if session.get("status") != "complete" or session.get("agent_code") not in (code, None, ""):
+        raise ValueError("This scan is not paired to this agent.")
+    if api.startswith("https:") and session.get("agent_code") != code:
+        raise ValueError("Link this laptop and scan again.")
+    target = session.get("target_path") or (session.get("local_path") if session.get("source") == "local" else None)
+    requested = session.get("environment_packages") or {}
+    root = body.get("root")
+    scanned = (session.get("environments") or {}).get("items", [])
+    if not any(item.get("env_id") == handle for item in scanned):
+        raise ValueError("Select an environment from this scan.")
+
+    def snapshot(save=False):
+        paths = {}
+        fingerprint = dict(session.get("fingerprint") or {})
+        if requested.get("npm"):
+            fingerprint["node"] = cmd_version(["node", "--version"])
+        raw = inventory_environments(target, requested, fingerprint,
+                                     session.get("requirements") or {}, destinations=paths)
+        if handle not in paths:
+            raise ValueError("Environment changed or agent restarted. Run a new scan.")
+        report = api_post(url + "/inventory", dict(agent_code=session.get("agent_code"),
+                                                    inventory=raw, save=save))
+        return paths[handle], report
+
+    def plan():
+        path, report = snapshot()
+        item = next((i for i in report["items"] if i.get("env_id") == handle), None)
+        row = next((r for r in (item or {}).get("comparisons", []) if r["root"] == root), None)
+        if not row:
+            raise ValueError("Project or environment changed. Scan again.")
+        specs = missing_specs(item["ecosystem"], row)
+        return dict(session_id=sid, env_id=handle, root=root, path=str(path), specs=specs,
+                    version=item["version"], ecosystem=item["ecosystem"], scope=item["scope"])
+
+    if body.get("action") == "review":
+        selection = plan()
+        ticket = secrets_token(16)
+        for key, (created, previous) in list(reviews.items()):
+            if time.monotonic() - created > 300 or (previous["session_id"], previous["root"],
+                    previous["ecosystem"]) == (sid, root, selection["ecosystem"]):
+                reviews.pop(key)
+        reviews[ticket] = (time.monotonic(), selection)
+        return dict(ticket=ticket, **selection)
+    if body.get("action") != "install" or body.get("approved") is not True:
+        raise ValueError("Explicit approval required.")
+    timestamp, approved = reviews.pop(body.get("ticket"), (0, None))
+    if not approved or time.monotonic() - timestamp > 300:
+        raise ValueError("Review expired. Review the missing packages again.")
+
+    def recheck():
+        if plan() != approved:
+            raise ValueError("Environment or missing dependencies changed. Review again.")
+
+    recheck()
+    install_missing(Path(approved["path"]), approved["ecosystem"], approved["version"],
+                    approved["specs"], recheck)
+    try:
+        _, report = snapshot(save=True)
+    except Exception as exc:
+        raise ValueError("Packages copied. Refresh failed, run a new scan before retrying.") from exc
+    return {"report": report}
+
+
 def run_sidecar(*, port: int, default_api: str, agent_code: str = "") -> int:
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -1158,6 +1376,8 @@ def run_sidecar(*, port: int, default_api: str, agent_code: str = "") -> int:
     code = (agent_code or "").strip().lower() or secrets_token(4)
     stop = threading.Event()
     server_holder: dict = {"server": None}
+    environment_lock = threading.Lock()
+    reviews = {}
 
     def poll_cloud() -> None:
         """Amplify cannot call localhost (Chrome loopback block). We poll the API instead."""
@@ -1335,6 +1555,25 @@ def run_sidecar(*, port: int, default_api: str, agent_code: str = "") -> int:
 
                 threading.Thread(target=_job, daemon=True).start()
                 self._json(202, {"status": "started", "session_id": session_id, "mode": "fingerprint"})
+                return
+
+            if path == "/environment-packages":
+                allowed = {default_api}
+                if default_api.startswith(("http://127.0.0.1:", "http://localhost:")):
+                    allowed.update({"http://127.0.0.1:5173", "http://localhost:5173"})
+                if (self.headers.get("Origin") not in allowed or not isinstance(body, dict)
+                        or self.headers.get_content_type() != "application/json"):
+                    self._json(403, {"error": "Use the paired Scout website."})
+                    return
+                if not environment_lock.acquire(blocking=False):
+                    self._json(409, {"error": "Another package operation is in progress."})
+                    return
+                try:
+                    self._json(200, environment_action(body, default_api, code, reviews))
+                except Exception as exc:
+                    self._json(400, {"error": str(exc)})
+                finally:
+                    environment_lock.release()
                 return
 
             if path == "/approve-target":

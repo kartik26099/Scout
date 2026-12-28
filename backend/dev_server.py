@@ -234,6 +234,29 @@ def read_session(session_id: str) -> dict:
     return session.to_public_dict()
 
 
+@app.post("/sessions/{session_id}/inventory")
+def refresh_inventory(session_id: str, body: dict) -> dict:
+    """Update only environment comparisons. Keep prior install, boot and diagnosis results."""
+    from shared import environments
+    from shared.store import get_store
+
+    store = get_store()
+    session = store.get(session_id)
+    if not session:
+        raise HTTPException(404, "Session not found")
+    if (session.status != "complete" or not session.fingerprint or not session.environments
+            or session.agent_code != body.get("agent_code") or not isinstance(body.get("inventory"), dict)):
+        raise HTTPException(409, "Reconnect this agent and scan again.")
+    report = environments.compare(session, body["inventory"])
+    for field in ("destination", "destination_error"):
+        if field in session.environments:
+            report[field] = session.environments[field]
+    if body.get("save") is True:
+        session.environments = report
+        store.update(session)
+    return report
+
+
 @app.post("/sessions/{session_id}/results")
 def post_results(session_id: str, body: IngestBody) -> dict:
     try:

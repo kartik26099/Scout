@@ -97,7 +97,10 @@ def compare(session, payload):
                                                 item, session.fingerprint, want))
         flags = {key: bool(item.get(key)) for key in ("active", "inherits", "uses_path")}
         scope = item.get("scope") if item.get("scope") in ("managed", "global", "working") else "folder"
-        results.append({**flags, "scope":scope,
+        env_id = item.get("env_id")
+        if not isinstance(env_id, str) or not re.fullmatch("[a-f0-9]{32}", env_id):
+            env_id = None
+        results.append({**flags, "scope":scope, "env_id":env_id,
                         **{k:item.get(k) for k in ("location", "ecosystem", "kind", "version", "pin")},
                         "comparisons":comparisons})
     groups = defaultdict(list)

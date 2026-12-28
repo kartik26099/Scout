@@ -638,7 +638,9 @@ export default function App() {
           ) : null}
         </aside>
         {session?.environments && session.status === "complete" && (
-          <EnvironmentComparison key={session.session_id} report={session.environments} path={session.target_path || session.local_path} />
+          <EnvironmentComparison key={session.session_id} sessionId={session.session_id}
+            onReport={environments => setSession(current => current?.session_id === session.session_id ? {...current, environments} : current)}
+            report={session.environments} path={session.target_path || session.local_path} />
         )}
       </main>
     </div>

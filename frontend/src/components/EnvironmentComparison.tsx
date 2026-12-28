@@ -1,3 +1,4 @@
+import MissingInstall from "./MissingInstall";
 import { useState } from "react";
 import type { EnvironmentReport } from "../types";
 
@@ -22,7 +23,9 @@ function title(item: Environment) {
     ? item.kind + " · " + item.location : item.kind + (item.version ? " " + item.version : "");
 }
 
-function Matrix({ columns, ecosystem, root }: { columns: Column[]; ecosystem: string; root: string }) {
+type InstallProps = { sessionId: string; onReport: (report: EnvironmentReport) => void };
+
+function Matrix({ columns, ecosystem, root, sessionId, onReport }: InstallProps & { columns: Column[]; ecosystem: string; root: string }) {
   const [gaps, setGaps] = useState(false);
   const [query, setQuery] = useState("");
   const data = columns.map(({ item, row }) => ({
@@ -43,9 +46,16 @@ function Matrix({ columns, ecosystem, root }: { columns: Column[]; ecosystem: st
             <span className="block">{row.reason}</span>
           </p>
         )) : <p>{ecosystem === "npm"
-          ? "Use a compatible Node version and install dependencies in the project folder. Global npm packages are reference only."
+          ? "Use a compatible Node version and install dependencies in the project folder. Global npm packages do not satisfy local imports."
           : "No verified runtime match. Create a virtual environment with a compatible Python version."}</p>}
       </div>
+      {names.length > 0 && <MissingInstall sessionId={sessionId} root={root} onReport={onReport}
+        options={columns.map(({item, row}) => ({
+          id: item.env_id, label: title(item), best: row.best,
+          missing: row.checks.filter(c => c.status === "missing").length,
+          reason: !item.env_id ? "Read only" : row.runtime === "unknown" ? "Unverified runtime" :
+            row.runtime === "mismatch" || row.pin_status === "mismatch" ? "Runtime conflict" : undefined,
+        }))} />}
       {names.length > 0 && <div className="mb-3 flex flex-wrap items-center gap-4 text-sm">
         <input className="field max-w-60 py-2" placeholder="Filter packages" aria-label={"Filter " + language + " packages"} value={query} onChange={e => setQuery(e.target.value)} />
         <label className="flex items-center gap-2"><input type="checkbox" checked={gaps} onChange={e => setGaps(e.target.checked)} />Only gaps</label>
@@ -61,7 +71,7 @@ function Matrix({ columns, ecosystem, root }: { columns: Column[]; ecosystem: st
                   <span className="block">{title(item)}</span>
                   <span className="text-xs font-normal text-ink-600">
                     {item.active ? "Active · " : ""}{item.inherits ? "Inherits system · " : ""}
-                    {item.scope === "global" && ecosystem === "npm" ? "Reference only · " : ""}
+                    {item.scope === "global" && ecosystem === "npm" ? "Global tools · " : ""}
                     {row.matched}/{row.checks.length} match
                   </span>
                 </th>
@@ -98,7 +108,7 @@ function Matrix({ columns, ecosystem, root }: { columns: Column[]; ecosystem: st
   );
 }
 
-export default function EnvironmentComparison({report, path}: {
+export default function EnvironmentComparison({report, path, sessionId, onReport}: InstallProps & {
   report: EnvironmentReport; path?: string | null;
 }) {
   const groups = new Map<string, Column[]>();
@@ -121,10 +131,10 @@ export default function EnvironmentComparison({report, path}: {
       {path && <p className="mt-1 font-mono text-xs text-ink-600">{path}</p>}
       <p className="mt-3 text-sm text-ink-600">
         Scout ranks compatible runtimes by direct package matches and prefers isolated environments on ties.
-        Recommendations do not switch environments or change the install destination.
+        Choose an environment below to add missing libraries. This leaves the full project install destination unchanged.
       </p>
       {!report.inventory && <p className="mt-2 text-sm text-rust">Reconnect the updated agent and rescan for system-wide results.</p>}
-      {[...groups].map(([key, columns]) => <Matrix key={key} columns={columns} ecosystem={columns[0].item.ecosystem} root={columns[0].row.root}/>)}
+      {[...groups].map(([key, columns]) => <Matrix key={key} sessionId={sessionId} onReport={onReport} columns={columns} ecosystem={columns[0].item.ecosystem} root={columns[0].row.root}/>)}
       {other.length > 0 && <details className="mt-4 text-sm"><summary className="cursor-pointer font-semibold">Other environments ({other.length})</summary>
         {other.map((item,i) => <div key={i} className="mt-2">{title(item)} {item.pin && " · version file " + item.pin}
           {item.comparisons.map((row,j) => <p key={j}>Requires {row.need || "any version"} · <Result status={item.pin ? row.pin_status : row.runtime}/></p>)}
