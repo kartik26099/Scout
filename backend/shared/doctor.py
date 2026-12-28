@@ -62,6 +62,9 @@ def graph(files):
                 if p.name == "pyproject.toml":
                     data = tomllib.loads(raw)
                     lines = data.get("project", {}).get("dependencies", [])
+                    constraint = data.get("project", {}).get("requires-python")
+                    if isinstance(constraint, str):
+                        project["runtime"] = constraint
                     if not isinstance(lines, list):
                         raise ValueError
                     if "poetry" in data.get("tool", {}):
@@ -102,6 +105,9 @@ def graph(files):
                         engines=mapping(entry.get("engines")).get("node"),
                         optional=[n for n,flags in mapping(entry.get("peerDependenciesMeta")).items() if mapping(flags).get("optional")])
             else:
+                constraint = mapping(data.get("engines")).get("node")
+                if isinstance(constraint, str):
+                    project["runtime"] = constraint
                 for section in ("dependencies", "devDependencies", "peerDependencies"):
                     for name, spec in mapping(data.get(section)).items():
                         if len(edges) >= LIMIT:

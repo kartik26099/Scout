@@ -68,12 +68,13 @@ async function parseError(res: Response): Promise<string> {
   }
 }
 
-export async function createSession(repoUrl: string, agentCode?: string): Promise<Session> {
+export async function createSession(repoUrl: string, agentCode?: string, targetPath?: string): Promise<Session> {
   const res = await fetch(`${API_BASE}/sessions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       repoUrl,
+      target_path: targetPath || undefined,
       agent_code: (agentCode || getSavedAgentCode() || undefined) || undefined,
     }),
   });

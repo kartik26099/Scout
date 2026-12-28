@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from .github import GitHubError, get_file_text, get_repo, get_tree, parse_repo_url
-from . import agents, doctor, toolchains
+from . import agents, doctor, environments, toolchains
 from .crash_preview import build_crash_preview, extract_packages_from_snippets
 from .infer import (
     _defaults,
@@ -94,6 +94,7 @@ def create_session(
     store: SessionStore | None = None,
     api_base: str | None = None,
     agent_code: str | None = None,
+    target_path: str | None = None,
 ) -> Session:
     store = store or get_store()
     owner, repo = parse_repo_url(repo_url)
@@ -107,6 +108,7 @@ def create_session(
         owner=owner,
         repo=repo,
         source="github",
+        target_path=(target_path or "").strip().strip(chr(34)) or None,
         install=InstallResult(),
         boot=BootResult(),
         agent_command=make_agent_command(session_id, api_base=api_base),
@@ -302,6 +304,8 @@ def ingest_results(session_id: str, payload: dict, store: SessionStore | None = 
         source=session.source or "github",
     )
     session.crash_preview = preview.to_dict()
+    if session.target_path or session.source == "local":
+        session.environments = environments.compare(session, payload.get("environments"))
     if session.doctor_plan and session.doctor_plan["projects"]:
         session.doctor_plan.pop("baseline", None)
         session.doctor_plan.pop("preview_summary", None)

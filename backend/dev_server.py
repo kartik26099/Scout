@@ -50,6 +50,7 @@ app.add_middleware(
 
 
 class CreateSessionBody(BaseModel):
+    target_path: str | None = None
     repoUrl: str | None = None
     repo_url: str | None = None
     agent_code: str | None = None
@@ -75,6 +76,7 @@ class AgentHeartbeatBody(BaseModel):
 
 
 class IngestBody(BaseModel):
+    environments: dict | None = None
     probe: dict | None = None
     fingerprint: dict | None = None
     install: dict | None = None
@@ -126,7 +128,7 @@ def post_session(body: CreateSessionBody) -> JSONResponse:
     if not repo_url:
         raise HTTPException(status_code=400, detail="repoUrl is required")
     code = (body.agent_code or body.agentCode or "").strip() or None
-    session = create_session(repo_url, agent_code=code)
+    session = create_session(repo_url, agent_code=code, target_path=body.target_path)
     status = 201 if session.status != "error" else 400
     # Local-only: kick sidecar on same machine. Amplify uses agent poll instead.
     if not RENDER_URL and session.status == "awaiting_agent" and not code:
@@ -242,6 +244,7 @@ def post_results(session_id: str, body: IngestBody) -> dict:
                 "install": body.install,
                 "boot": body.boot,
                 "probe": body.probe,
+                "environments": body.environments,
             },
         )
     except KeyError:

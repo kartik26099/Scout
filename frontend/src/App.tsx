@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useMemo, useState, type ReactNode } from "react";
 import AgentStatus from "./components/AgentStatus";
 import BlockerList from "./components/BlockerList";
+import EnvironmentComparison from "./components/EnvironmentComparison";
 import DependencyDoctor from "./components/DependencyDoctor";
 import CompatTable from "./components/CompatTable";
 import CrashTimeline from "./components/CrashTimeline";
@@ -48,6 +49,7 @@ export default function App() {
   });
   const [mode, setMode] = useState<Mode>("github");
   const [url, setUrl] = useState("");
+  const [targetPath, setTargetPath] = useState("");
   const [localPath, setLocalPath] = useState("");
   const [busy, setBusy] = useState(false);
   const [agentPhase, setAgentPhase] = useState<string | null>(null);
@@ -160,7 +162,7 @@ export default function App() {
           return;
         }
       }
-      const created = await createSession(url.trim());
+      const created = await createSession(url.trim(), undefined, targetPath.trim());
       setSession(created);
       if (created.status === "error") {
         setError(created.error || "Could not analyze that repository");
@@ -357,27 +359,15 @@ export default function App() {
 
             {mode === "github" ? (
               <form onSubmit={onGithubSubmit} className="mt-6 space-y-4">
-                <label className="section-label">Public GitHub repo</label>
-                <p className="text-sm leading-relaxed text-ink-700">
-                  We infer runtime and deps, then compare them to{" "}
-                  <em className="font-medium text-ink-900">this</em> PC. Nothing installs until you
-                  approve.
-                </p>
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-stretch">
+                <label className="block">
+                  <span className="section-label">Public GitHub repo</span>
                   <input
                     value={url}
                     onChange={(e) => setUrl(e.target.value)}
                     placeholder="https://github.com/owner/repo"
-                    className="field flex-1"
+                    className="field mt-2"
                   />
-                  <button
-                    type="submit"
-                    disabled={busy || !url.trim()}
-                    className="btn-primary shrink-0"
-                  >
-                    {busy ? "Checking…" : "Check my laptop"}
-                  </button>
-                </div>
+                </label>
                 <div className="flex flex-wrap gap-x-4 gap-y-1">
                   {EXAMPLES.map((example) => (
                     <button
@@ -390,14 +380,34 @@ export default function App() {
                     </button>
                   ))}
                 </div>
+                <label className="block">
+                  <span className="section-label">Target folder on this laptop · optional</span>
+                  <input
+                    value={targetPath}
+                    onChange={e => setTargetPath(e.target.value)}
+                    placeholder={/Win/i.test(navigator.userAgent) ? "D:\\Projects\\my-app" : "/Users/you/projects/my-app"}
+                    className="field mt-2"
+                  />
+                  <span className="mt-2 block text-xs leading-5 text-ink-600">
+                    Paste a full folder path to compare existing environments before cloning.
+                    Scout sends the path and matching package metadata to the server.
+                    This check leaves the folder unchanged.
+                  </span>
+                </label>
+                <button
+                  type="submit"
+                  disabled={busy || !url.trim()}
+                  className="btn-primary w-full"
+                >
+                  {busy ? "Checking…" : targetPath.trim() ? "Compare folder environments" : "Check my laptop"}
+                </button>
                 {error ? <p className="text-sm font-medium text-rust">{error}</p> : null}
               </form>
             ) : (
               <form onSubmit={onLocalSubmit} className="mt-6 space-y-4">
                 <label className="section-label">Folder on this PC</label>
                 <p className="text-sm leading-relaxed text-ink-700">
-                  Your linked agent reads that path locally — only manifests/snippets go to the
-                  cloud.
+                  The agent sends the path, project manifests, selected snippets and matching environment metadata to Scout.
                 </p>
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-stretch">
                   <input
@@ -532,6 +542,10 @@ export default function App() {
               <p className="mt-4 font-mono text-xs font-medium text-pollen">{agentPhase}</p>
             ) : null}
           </div>
+
+          {session?.environments && session.status === "complete" && (
+            <EnvironmentComparison report={session.environments} path={session.target_path || session.local_path} />
+          )}
 
           {session?.doctor && session.status === "complete" ? (
             <DependencyDoctor key={session.session_id} report={session.doctor} sessionId={session.session_id}

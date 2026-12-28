@@ -229,6 +229,8 @@ def run_session_check(
         except (OSError, ValueError, TypeError, KeyError):
             pass
     _print_fingerprint(fingerprint)
+    target = session.get("target_path") or (local_path if is_local else None)
+    environment_report = scan_environments(target, session.get("environment_packages") or {}) if target else None
 
     install = dict(prev_install)
     boot = dict(prev_boot)
@@ -346,7 +348,9 @@ def run_session_check(
 
     # Future-crash dry-run: try importing inferred packages on THIS PC (no install).
     probe_dir = workdir
-    if probe_dir and probe_dir.is_dir():
+    if session.get("target_path"):
+        print("   Target comparison uses metadata only.")
+    elif probe_dir and probe_dir.is_dir():
         print("\n   Dry-running imports for crash timeline...")
         probe = probe_imports(probe_dir, req)
         ok_n = sum(1 for v in (probe.get("imports") or {}).values() if v is True)
@@ -361,6 +365,8 @@ def run_session_check(
             print(f"   import probe: {fail_n} package(s) not importable on this PC")
 
     payload = {"fingerprint": fingerprint, "install": install, "boot": boot, "probe": probe}
+    if environment_report is not None:
+        payload["environments"] = environment_report
     print("\nPosting results to the dashboard...")
     try:
         result = api_post(f"{api}/sessions/{session_id}/results", payload)
@@ -589,6 +595,190 @@ def run_local_folder_check(
         boot_wait=boot_wait,
         local_workdir=folder,
     )
+
+
+def scan_environments(folder: str, requested: dict) -> dict:
+    """Read package metadata under the selected directory, without running project code."""
+    root = Path(folder.strip().strip('"'))
+    results, notes = [], set()
+    if ".." in root.parts or not root.is_absolute() or root == Path(root.anchor) or str(root).startswith(("\\\\", "//")):
+        return {"items": [], "notes": ["Enter an absolute project folder path on this laptop."]}
+
+    def linked(path):
+        if path.is_symlink():
+            return True
+        if WINDOWS:
+            try:
+                return bool(path.lstat().st_file_attributes & 0x400)  # reparse point
+            except FileNotFoundError:
+                pass
+        return False
+
+    def safe(path):
+        # Do not follow a repository link to another location on the laptop.
+        current = root
+        for part in path.relative_to(root).parts:
+            current = current / part
+            if linked(current):
+                return False
+        return True
+
+    def read(path, size=32768):
+        try:
+            if safe(path) and path.is_file():
+                with path.open("r", encoding="utf-8", errors="replace") as f:
+                    return f.read(size)
+        except OSError:
+            notes.add("Some metadata files could not be read.")
+        return ""
+
+    def value(path, pattern):
+        m = re.search(pattern, read(path), re.M | re.I)
+        return m.group(1) if m else None
+
+    def version(text):
+        m = re.fullmatch(r"v?([0-9][0-9a-zA-Z.+_-]{0,59})", str(text).strip())
+        return m.group(1) if m else None
+
+    def info(path):
+        try:
+            data = json.loads(read(path))
+            return data if isinstance(data, dict) else {}
+        except (ValueError, RecursionError):
+            return {}
+
+    def children(path, limit):
+        if not safe(path) or not path.is_dir():
+            return []
+        found = []
+        try:
+            for child in path.iterdir():
+                if len(found) >= limit:
+                    notes.add("Scan limit reached. Some folders or packages were not inspected.")
+                    break
+                found.append(child)
+        except OSError:
+            notes.add("Some directories could not be read.")
+        return found
+
+    def add(path, eco, kind, runtime=None, packages=None, pin=None, complete=True):
+        results.append(dict(location=path.relative_to(root).as_posix(), ecosystem=eco, kind=kind,
+                            version=version(runtime), pin=version(pin), packages=packages or {},
+                            complete=complete))
+
+    try:
+        if any(linked(p) for p in (*reversed(root.parents), root)) or not root.is_dir():
+            return {"items": [], "notes": ["Folder missing, inaccessible or linked. Use its real path on the agent laptop."]}
+        wanted = set(requested.get("python", []))
+        if len(wanted) >= 500 or len(requested.get("npm", [])) >= 500:
+            notes.add("Only the first 500 package names per ecosystem are inspected.")
+        npm = {n for n in requested.get("npm", []) if re.fullmatch(r"(?:@[\w.-]+/)?[\w-][\w.-]*", n)}
+        queue = [(root, 0)]
+        visited = 0
+        while queue and visited < 100 and len(results) < 20:
+            base, depth = queue.pop(0)
+            visited += 1
+            cfg = base / "pyvenv.cfg"
+            conda = base / "conda-meta"
+            if (safe(cfg) and cfg.is_file()) or (safe(conda) and conda.is_dir()):
+                py = value(cfg, r"^version(?:_info)?\s*=\s*(\d+\.\d+(?:\.\d+)?)")
+                packages = {}
+                complete = False
+                if safe(conda) and conda.is_dir():
+                    for entry in children(conda, 1500):
+                        if entry.suffix == ".json":
+                            data = info(entry)
+                            name = re.sub(r"[-_.]+", "-", str(data.get("name", "")).lower())
+                            if name == "python":
+                                py = data.get("version")
+                            if name in wanted:
+                                packages[name] = version(data.get("version"))
+                    kind = "Conda"
+                else:
+                    kind = "Python venv"
+                sites = [base / "Lib" / "site-packages"]
+                sites.extend(p / "site-packages" for p in children(base / "lib", 40)
+                             if re.fullmatch(r"python\d+\.\d+", p.name))
+                for site in sites:
+                    if not safe(site) or not site.is_dir():
+                        continue
+                    complete = True
+                    for entry in children(site, 3000):
+                        if not entry.name.endswith(".dist-info"):
+                            continue
+                        name, _, ver = entry.name[:-10].rpartition("-")
+                        name = re.sub(r"[-_.]+", "-", name.lower())
+                        if name in wanted:
+                            packages[name] = version(ver)
+                python_pin = read(base / ".python-version")
+                if base != root and not python_pin:
+                    python_pin = read(base.parent / ".python-version")
+                add(base, "python", kind, py, packages, python_pin, complete)
+                continue
+            modules = base if base.name == "node_modules" else base / "node_modules"
+            installed = safe(modules) and modules.is_dir()
+            node_pin = read(base / ".nvmrc") or read(base / ".node-version")
+            if installed or node_pin:
+                packages = {}
+                if installed:
+                    for name in sorted(npm)[:500]:
+                        pkg = modules / name
+                        if safe(pkg) and pkg.is_dir():
+                            packages[name] = version(info(pkg / "package.json").get("version"))
+                        elif not safe(pkg):
+                            packages[name] = None
+                node = info(modules / "node" / "package.json").get("version") if installed else None
+                if node_pin and not version(node_pin):
+                    notes.add("A Node version alias could not be compared without resolving its manager.")
+                add(modules if installed else base, "npm", "Node modules" if installed else "Node version file",
+                    node, packages, node_pin, installed)
+                if modules == base:
+                    continue
+            for sub, eco, label, pin_file in (
+                ("vendor/bundle", "ruby", "Bundler", ".ruby-version"),
+                ("vendor/composer", "php", "Composer", ".php-version"),
+                (".dart_tool", "dart", "Dart / Flutter", ".dart-version"),
+                ("renv/library", "r", "R renv", ".R-version"),
+                (".fvm", "flutter", "Flutter FVM", ".flutter-version"),
+                (".gradle", "java", "Gradle", ".java-version"),
+            ):
+                directory = base / sub
+                exists = safe(directory) and directory.is_dir()
+                pin = read(base / pin_file)
+                if exists or pin:
+                    runtime = None
+                    if eco == "dart" and exists:
+                        config = info(directory / "package_config.json")
+                        if config.get("generator") == "pub":
+                            runtime = config.get("generatorVersion")
+                            label = "Dart · pub generator"
+                    if eco == "flutter" and exists:
+                        pin = pin or info(directory / "fvm_config.json").get("flutterSdkVersion")
+                    add(directory if exists else base, eco, label if exists else pin_file,
+                        pin=pin or runtime, complete=False)
+            for eco, filename in (("go", ".go-version"), ("swift", ".swift-version"),
+                                  ("rustc", ".rust-version"), ("kotlin", ".kotlin-version")):
+                pin = read(base / filename)
+                if pin:
+                    add(base, eco, filename, pin=pin, complete=False)
+            sdk = info(base / "global.json").get("sdk")
+            if isinstance(sdk, dict) and version(sdk.get("version")):
+                add(base, "dotnet", ".NET SDK selection", pin=sdk["version"], complete=False)
+            if depth < 2:
+                for child in children(base, 250):
+                    if child.name in SKIP_DIR_PARTS - {".venv", "venv"} or child.name in {
+                        ".gradle", ".dart_tool", ".fvm", "renv", "Lib", "bin", "Scripts"
+                    }:
+                        continue
+                    if not linked(child) and child.is_dir():
+                        queue.append((child, depth + 1))
+        if queue:
+            notes.add("Search limited to 100 directories and 20 environments.")
+    except (OSError, ValueError, RuntimeError):
+        notes.add("The agent could not inspect part of this folder.")
+    if not results and not notes:
+        notes.add("No supported environment found here or within two folder levels.")
+    return {"items": results, "notes": sorted(notes)}
 
 
 def collect_local_project(folder: Path) -> tuple[dict[str, str], list[str]]:

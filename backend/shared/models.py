@@ -166,6 +166,8 @@ class Session:
     boot: BootResult = field(default_factory=BootResult)
     score: Score | None = None
     crash_preview: dict | None = None
+    target_path: str | None = None
+    environments: dict | None = None
     doctor_plan: dict | None = None
     doctor: dict | None = None
     agent_command: AgentCommand | None = None
@@ -176,12 +178,22 @@ class Session:
     # Ephemeral analysis cache (snippets) — may be persisted in local store
     analysis_snippets: dict | None = None
 
+    def environment_packages(self) -> dict:
+        projects = (self.doctor_plan or {}).get("projects", [])
+        return {
+            eco: sorted({edge["name"] for project in projects if project["ecosystem"] == eco
+                         for edge in project["edges"]})[:500]
+            for eco in ("python", "npm")
+        }
+
     def to_public_dict(self) -> dict:
         data = to_dict(self)
         # Keep install logs for the dashboard (capped already by the agent).
         # Hide bulky snippet cache from the browser payload.
         data.pop("analysis_snippets", None)
-        data.pop("doctor_plan", None)
+        plan = data.pop("doctor_plan", None)
+        if plan and (self.target_path or self.source == "local"):
+            data["environment_packages"] = self.environment_packages()
         return data
 
     @classmethod
@@ -212,6 +224,8 @@ class Session:
             boot=BootResult.from_dict(data.get("boot")),
             score=Score.from_dict(data.get("score")),
             crash_preview=data.get("crash_preview"),
+            target_path=data.get("target_path"),
+            environments=data.get("environments"),
             doctor_plan=data.get("doctor_plan"),
             doctor=data.get("doctor"),
             agent_command=agent_command,

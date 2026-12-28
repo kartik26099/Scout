@@ -101,7 +101,29 @@ export type DoctorReport = {
   links: { parent: string; child: string; spec: string; root: string; ecosystem: string }[];
 };
 
+export type EnvironmentReport = {
+  notes: string[];
+  items: {
+    location: string;
+    ecosystem: string;
+    kind: string;
+    version?: string | null;
+    pin?: string | null;
+    comparisons: {
+      root: string;
+      need?: string | null;
+      runtime: string;
+      best?: boolean;
+      pin_status: string;
+      matched: number;
+      checks: { name: string; need: string; have?: string | null; status: string }[];
+    }[];
+  }[];
+};
+
 export type Session = {
+  target_path?: string | null;
+  environments?: EnvironmentReport | null;
   doctor?: DoctorReport | null;
   session_id: string;
   repo_url: string;
