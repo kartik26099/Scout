@@ -1,317 +1,76 @@
 # Scout
 
-For the Render and Supabase deployment, follow [the deployment guide](RENDER.md).
-The AWS links and deployment instructions below describe the original deployment.
+**Will this project run on my laptop?** Scout compares a public GitHub repository or local project with the runtimes, packages, tools and services on your machine. It shows what’s missing, which environment fits best and what to fix first.
 
-### Will this repo run on *your* laptop — before you waste hours finding out?
+[Open Scout](https://scout-o1vx.onrender.com) · [Run locally](#run-locally) · [How scoring works](#how-scoring-works) · [Service health](https://scout-o1vx.onrender.com/health/ready)
 
-**AWS Ship It hackathon · Track: Ship It (deployed on AWS)**  
-**Live app:** [https://main.d3qwc7ge49pla9.amplifyapp.com](https://main.d3qwc7ge49pla9.amplifyapp.com)  
-**API:** [https://7j9hs02vo4.execute-api.us-east-1.amazonaws.com](https://7j9hs02vo4.execute-api.us-east-1.amazonaws.com) · `GET /health`
+## Try it with a project
 
-> Students, hackathon teammates, and juniors constantly lose evenings to “dependency hell”: wrong Python, missing Node, never-pushed `node_modules`, silent env crashes. CI and Dev Containers assume scaffolding already exists. **Scout gives one readiness score for *this PC* vs *this project*, plus an ordered future-crash timeline — and never installs anything until you approve.**
+1. Open [Scout](https://scout-o1vx.onrender.com) on the laptop you want to check. Have Python 3.12 available for the agent.
+2. Review the [laptop agent](agent/setup_check.py) and the generated command. On Windows, run the command in **PowerShell** and leave the window open until **Laptop linked** appears.
+3. Choose **GitHub URL** and paste a public repository URL, or choose **Local folder** and enter an absolute path. For a GitHub scan, you can also select a folder containing environments you want to compare.
+4. Start the scan. Open **View score breakdown** to see what passed, what failed and what still needs testing.
+5. Compare environments, review Dependency Doctor’s findings and rescan after making changes. Stop the agent when you finish.
 
----
+> **Use trusted projects.** Local scans can probe Python imports, which can execute code. Package installation and application startup require separate approval. A scan can send paths, manifests, selected source snippets, machine details and relevant package versions to the configured backend. Keep pairing codes private. Anyone with a code can queue scans while the agent is connected.
 
-## At a glance
+## What the results tell you
 
-| | |
+| Question | Where to look |
 | --- | --- |
-| **Problem** | Setup hell before the first `npm start` / `python app.py` — CI and READMEs don’t measure *your* laptop |
-| **Outcome** | One readiness %, ordered crash preview, install list — nothing runs until you approve |
-| **AWS (Ship It)** | Lambda · API Gateway · DynamoDB · Amplify Hosting · SAM · CloudWatch · LLM agents in the API path |
-| **Works today** | Paste a GitHub URL or local path → laptop agent fingerprints this PC → score + timeline |
+| Which Python or Node environment needs the least work? | **Dependency Inventory** compares direct dependencies side by side and recommends compatible environments. |
+| Why can’t these versions work together? | **Dependency Doctor** shows conflicting requirements, source files and suggested changes. |
+| What might fail first? | **Crash Preview** orders likely failures from runtime checks through startup. It is a prediction until you run the project. |
+| What will an installation change? | **Review missing** lists the exact destination and missing direct libraries before you approve. |
 
----
+For example, if a project requires React 19 and a plugin declares React 18 as a peer dependency, installing more packages won’t resolve the disagreement. Open **Dependency Doctor**, inspect both requirements and check whether a different plugin release supports React 19.
 
-## The problem (why this exists)
+### Compare environments and install missing packages
 
-| What people try | Why it fails them |
+Scout checks common Python installations, virtual environments, registered Conda environments, local `node_modules` and global npm locations. Discovery is limited to 40 environments and 500 requested package names per ecosystem. Set `SCOUT_ENV_ROOTS` before starting the agent to include additional Python environment directories. Separate paths with `;` on Windows or `:` on macOS and Linux.
+
+Each column shows the projected overall score if you switch that selection and keep the others. You can choose Python and Node environments independently for each project root. Global npm and user-only Python locations are reference columns for scoring.
+
+- **Selective install** adds missing direct Python wheels or npm libraries to the chosen environment. It preserves existing versions, manifests and lockfiles. It skips conflicts, unverified packages, transitive dependencies, command launchers and setup scripts. Conda environments receive wheels without using the Conda solver.
+- **Install in target folder** is a separate GitHub workflow that keeps a checkout and runs project installation. Review the destination first. Selecting an environment for scoring does not redirect the full project install.
+
+Keep the agent running and allow browser access to the local agent on port `9877` for selective installation. Approval expires after five minutes. Changes to a shared environment may affect other projects.
+
+### Investigate dependency conflicts
+
+| Ecosystem | Supported declarations |
 | --- | --- |
-| README / “works on my machine” | Written for the author’s laptop, not yours |
-| CI green | Tests a clean Linux image — not your Windows PATH |
-| AI “fix my deps” chatbots | Guess from text; never measure *your* installed runtimes |
-| Dev Containers / Docker-first | Heavy; many student repos have no Dockerfile |
-| Cloning + `npm install` blind | Failures appear late; `node_modules` was never in Git |
+| Python | PEP 508 requirements in `requirements.txt` and `project.dependencies` in `pyproject.toml`, including supported environment markers |
+| JavaScript and TypeScript | Dependencies, development dependencies and peer dependencies in `package.json`, plus direct versions and peers in npm v2/v3 lockfiles |
 
-**Scout’s bet:** separate **what the repo needs** (cloud) from **what this laptop has** (local agent). Compare them. Show the first crash you’ll hit if you run it *now*.
+**Check registries** sends package names and version requests to public PyPI or npm. Skip this for private packages. **Ask Groq** sends the selected finding, evidence, suggested fix and runtime to Groq for guidance. Review the advice before changing your project. Neither action edits your files.
 
----
+The analysis covers supported declarations and selected releases. Check the report for skipped entries, then verify the result with a real install and startup test.
 
-## What you get (working product)
+## How scoring works
 
-1. **One readiness %** — PC vs repo, not vs AWS Lambda  
-2. **Compat table** — Python/Node/git/services: repo needs ↔ this PC has  
-3. **Future-crash preview** — ordered failures (runtime → install → env → boot)  
-4. **Approve-to-install** — fingerprint first; installs only after UI confirmation  
-5. **Two modes** — public **GitHub URL** or **local folder** on disk  
-6. **Laptop link via agent code** — works from Amplify HTTPS (Chrome blocks loopback)
+The [readiness engine](backend/shared/readiness.py) calculates the percentage from measured checks and parsed project requirements. Groq can help interpret a finding. It does not assign points.
 
----
+| Category | Maximum points | Evidence |
+| --- | ---: | --- |
+| Runtime | 20 | Selected interpreter versions and required toolchains |
+| Tools | 10 | Required package managers, Git and Docker |
+| Availability | 20 | Direct packages present in the selected environments |
+| Versions | 15 | Installed versions that satisfy declared ranges |
+| Conflicts | 10 | Dependency Doctor findings |
+| Configuration | 10 | Environment variables, service listeners, ports and declared hardware requirements |
+| Installation | 5 | Project install result or partial credit for verified selective installation |
+| Startup | 10 | Last project startup check |
 
-## Architecture (Ship It)
+Scout divides earned points by applicable points and rounds to a percentage. **N/A** categories are excluded. **Unverified** checks remain visible. Only a verified setup can reach 100%. A high score can still be **Blocked** if a required check fails.
 
-```mermaid
-flowchart LR
-  subgraph User["Developer laptop"]
-    UI["Amplify SPA\nScout UI"]
-    AG["Local agent\nsetup_check.py serve"]
-  end
+For each package in a project root and ecosystem, the largest applicable conflict deduction counts once. Incompatible requirements cost 4 points, peer conflicts 3, lockfile mismatches 2 and review findings 0.5. The total deduction is capped at 10 points.
 
-  subgraph AWS["AWS us-east-1 — Ship It stack"]
-    APIGW["API Gateway\nHTTP API"]
-    L["Lambdas\nanalyze · ingest · bridge · …"]
-    DDB["DynamoDB\nsessions + heartbeats"]
-    AMP["Amplify Hosting"]
-    CW["CloudWatch Logs"]
-    LLM["LLM ScoreAgent /\nRepoAnalyst\nGroq · Bedrock-ready"]
-  end
+A selective install that completes direct package coverage can earn half the installation points. Changing the selected environment does not rerun the full installation or startup test. Those results describe the last project test.
 
-  GH["GitHub API\npublic repos"]
+### Declare hardware requirements
 
-  AMP --> UI
-  UI -->|HTTPS sessions / agent status| APIGW
-  AG -->|heartbeat · pending · results| APIGW
-  APIGW --> L
-  L --> DDB
-  L --> LLM
-  L --> GH
-  L --> CW
-```
-
-### Why a local agent? (design constraint, not a shortcut)
-
-Browsers on **Amplify HTTPS cannot call `http://127.0.0.1`** (Private Network Access / loopback). So the laptop agent **polls the cloud** with a short **agent code**. The UI and agent share that code; AWS never pretends to be your PC.
-
-```mermaid
-sequenceDiagram
-  participant U as Browser (Amplify)
-  participant A as API Gateway + Lambda
-  participant D as DynamoDB
-  participant L as Laptop agent
-  participant G as GitHub / Groq
-
-  U->>U: Generate agent code · save locally
-  L->>A: POST /agent/heartbeat (+ live fingerprint)
-  A->>D: Store heartbeat
-  U->>A: GET /agent/status?code=
-  A-->>U: online + Python/Node/git
-
-  U->>A: POST /sessions (GitHub URL + code)
-  A->>G: Fetch manifests / infer needs
-  A->>D: status=awaiting_agent
-
-  L->>A: GET /agent/pending?code=
-  L->>L: Fingerprint THIS PC
-  L->>A: POST /sessions/{id}/results
-  A->>G: ScoreAgent (PC ↔ repo)
-  A->>D: status=complete + score + crash_preview
-  U->>A: GET /sessions/{id}
-  A-->>U: % ready · blockers · timeline
-```
-
----
-
-## AWS services used (Ship It mandatory map)
-
-| Ship It category | Service | Role in Scout |
-| --- | --- | --- |
-| **Serverless** | **AWS Lambda** | Analyze repo, ingest fingerprint, agent bridge, health |
-| **Serverless** | **API Gateway** (HTTP API) | Public HTTPS API for UI + agent |
-| **Serverless** | **SAM** (`backend/template.yaml`) | IaC build & deploy |
-| **Data** | **DynamoDB** | Sessions + agent heartbeats |
-| **Hosting** | **Amplify Hosting** | SPA at a public URL |
-| **Plumbing** | **CloudWatch Logs** | Per-function observability (SAM default) |
-| **Agents & AI** | **LLM agents in Lambda** | RepoAnalyst + ScoreAgent + BlockerAuditor (+ DiagnoseAgent). **Groq** in this deploy (`BEDROCK_DISABLED=1`); **Bedrock** path remains in code for accounts with model access |
-| **Open source / local** | **SAM CLI**, Python agent | Local Build It path via `backend/dev_server.py` |
-
-**Cost posture:** pay-per-request DynamoDB + Lambda + Amplify free tier–friendly. No always-on EC2. LLM calls only when a session is scored.
-
----
-
-## Try it (60 seconds)
-
-1. Open **[Scout](https://main.d3qwc7ge49pla9.amplifyapp.com)** (hard-refresh if needed).  
-2. **Copy PowerShell command** → run in a terminal → leave window open.  
-3. Wait until UI shows **laptop linked** and your real Python / Node / git.  
-4. Paste a public repo (e.g. `https://github.com/pallets/flask`) → **Check my laptop**.  
-5. Read **% ready**, **compat table**, **future-crash preview**.  
-6. Optional: **Stop agent** from the UI when done.
-
-Health check:
-
-```powershell
-curl https://7j9hs02vo4.execute-api.us-east-1.amazonaws.com/health
-```
-
-Expect `llm.enabled: true` and provider `groq` (or bedrock when enabled).
-
----
-
-## What we learned building this
-
-1. **SAM → Lambda + HTTP API + DynamoDB** end-to-end deploy (`sam build` / `sam deploy`).  
-2. **Amplify Hosting** for a Vite SPA with baked-in `VITE_API_URL`.  
-3. **Browser security:** HTTPS pages cannot fingerprint a laptop via loopback — so we use **agent-code polling** instead.  
-4. **Multi-agent LLM pipeline** (analyst → score → audit) with a heuristic baseline when the model returns empty content.  
-5. **Groq as production LLM** when Bedrock model access wasn’t available; Bedrock wiring kept for portability.  
-6. **Windows tooling quirks:** Store `python` stubs, `py -3`, PATH refresh, Smart App Control blocking `.cmd` downloads → PowerShell + agent code as the primary link path.
-
----
-
-## Repository layout
-
-```text
-repo-checker/
-├── README.md                 ← product overview
-├── amplify.yml               ← Amplify build
-├── frontend/                 ← React + Vite + Tailwind → Amplify
-├── backend/
-│   ├── template.yaml         ← SAM: Lambda + API Gateway + DynamoDB
-│   ├── deploy.ps1            ← one-shot deploy (Groq key from .env)
-│   ├── lambdas/              ← thin handlers
-│   └── shared/
-│       ├── agents.py         ← RepoAnalyst · ScoreAgent · Auditor
-│       ├── crash_preview.py  ← future-crash timeline
-│       ├── service.py        ← session lifecycle
-│       └── store.py          ← DynamoDB / local file store
-└── agent/
-    └── setup_check.py        ← laptop agent (also served as /agent.py)
-```
-
----
-
-## Local development (Build It–compatible)
-
-```powershell
-# API + optional local scoring
-cd backend
-pip install -r requirements.txt
-# Optional: set GROQ_API_KEY in repo-root .env
-python dev_server.py
-```
-
-```powershell
-# UI
-cd frontend
-npm install
-$env:VITE_API_URL="http://127.0.0.1:8787"
-npm run dev
-```
-
-```powershell
-# Laptop agent (if not auto-started)
-python agent/setup_check.py serve --api http://127.0.0.1:8787 --code <your-code>
-```
-
----
-
-## Deploy to AWS (Ship It)
-
-### Backend
-
-```powershell
-# Repo root .env must contain: GROQ_API_KEY=...
-cd backend
-.\deploy.ps1
-```
-
-Stack name: `setup-readiness` · Region: `us-east-1` · Output: **ApiBaseUrl**
-
-### Frontend
-
-Build with API URL baked in, deploy `frontend/dist` to Amplify (or Git-connected app using `amplify.yml`):
-
-```powershell
-cd frontend
-$env:VITE_API_URL="https://YOUR_API.execute-api.us-east-1.amazonaws.com"
-npm run build
-```
-
-Set Amplify env for Git builds: `VITE_API_URL`, `VITE_AGENT_URL=http://127.0.0.1:9877`.
-
----
-
-## Safety model
-
-| Action | Default |
-| --- | --- |
-| Fingerprint OS / Python / Node / git | Automatic once agent linked |
-| `npm install` / `pip install` / winget | **Only after UI Approve** |
-| Boot / health check | **Only after UI Approve** |
-| Cloud sees local source | Manifests/snippets only (local mode), not full drive |
-
----
-
-## Scoring signals (product, not hackathon)
-
-| Signal | Weight | Notes |
-| --- | --- | --- |
-| Runtime match | ~50% | Python/Node vs this laptop |
-| Tooling | ~25% | git, pip/npm |
-| Env / services | ~10% | collapsed config cards |
-| Install / boot proof | ~15% | optional until approved |
-
-GitHub clones do **not** spam missing `node_modules` packages (those folders are never pushed). Local folders still surface missing deps.
-
----
-
-## One-liner
-
-**Scout** — serverless setup readiness on Amplify + Lambda + DynamoDB: a local laptop agent and LLM ScoreAgent so you know what to install *before* the first crash.
-
----
-
-## License / notes
-
-Hackathon prototype. Do not commit `.env` or API keys. Groq key is injected at deploy via SAM parameter `GroqApiKey` (`NoEcho`).
-
-## Dependency Doctor
-
-Run a fresh GitHub or folder scan. The results include Dependency Doctor when a
-supported manifest is present. Each folder and ecosystem is evaluated separately.
-
-- Python checks PEP 508 declarations in requirements.txt and the project.dependencies
-  list in pyproject.toml. Conditions use the laptop fingerprint when available.
-- JavaScript and TypeScript checks cover package.json dependencies, devDependencies,
-  peerDependencies and direct package versions and peers in npm v2/v3 lockfiles.
-- **Check registries** sends package names and version requests to public PyPI or npm.
-  Skip it for private environments. This adds selected Python release dependencies,
-  npm peer relationships, runtime requirements and suggested published versions.
-- Confirmed conflicts appear in the timeline and cap readiness at 72%. A conflict
-  tied to a candidate release is marked for review. Run a fresh scan after editing
-  the manifest. The Doctor does not edit dependency files or run installation scripts.
-
-A lookup has a 24-request budget and a 12-second scheduling deadline. The graph
-shows up to 500 dependency relationships. Registry metadata is cached in memory
-for up to 15 minutes. Suggestions satisfy the other displayed ranges only.
-The checks do not simulate every resolver choice, handle all package manager
-formats, or verify a complete installation. Review any skipped checks before
-acting on a result.
-
-### Dependency inventory
-
-Link the latest laptop agent and start a fresh project check. Under **Compare environments**, use the package filter or show only gaps. Scout compares direct dependencies separately for each Python and Node project. It checks common global installations, registered Conda environments, managed virtualenvs, and project environments in the selected folder. Without a target, it also checks common project locations under the agent's working directory. Set `SCOUT_ENV_ROOTS` before starting the agent for additional Python environment directories (separate paths with `;` on Windows or `:` on Linux and macOS).
-
-Discovery is bounded to 40 environments and 500 requested packages per ecosystem. The inventory sends project-relevant package versions and environment labels. It does not crawl every drive. Global npm and user-only Python locations are excluded from recommendations. Scout ranks eligible runtimes by direct matches, then fewer unverified packages and isolation. A recommendation does not activate an environment or redirect installation.
-
-### Add missing libraries to an existing environment
-
-Reconnect the current agent and scan again. In **Compare environments**, choose a compatible environment for each project, review the exact local destination and missing registry packages, then approve within five minutes. Allow browser access to the local agent on port 9877. The agent checks the selection again before copying. Global locations affect other projects.
-
-This action adds only missing direct Python wheels or npm libraries. Conda environments receive Python wheels, without using the Conda solver. It skips existing versions, conflicts, unknowns, transitive packages, launchers and installation scripts. Libraries requiring those extras may still need a full setup. Existing files, manifests and lockfiles are preserved. Use the separate project installation flow for a full setup.
-
-### How readiness is calculated
-
-Open **View score breakdown** after scanning. Runtime and toolchains are worth 20 points, required tools 10, direct package availability 20, installed version compatibility 15, Dependency Doctor 10, configuration and hardware 10, project installation 5 and startup 10. Scout divides earned points by applicable points and rounds to the nearest percentage. Unverified checks earn no credit without evidence. Inapplicable checks are excluded. The overall status stays blocked while known blockers remain. Only a verified result can reach 100%.
-
-Each package contributes once per project root and ecosystem. Only present packages count toward version compatibility. For a given package in a project, Doctor applies the largest relevant deduction once (4 incompatible constraints, 3 peer conflict, 2 lock mismatch or 0.5 for a review), up to 10 points total. Registry evidence is optional. The scoring formula uses measured results and parsed requirements. Groq can explain findings but does not set the percentage.
-
-Each inventory column projects overall readiness if only that selection changed. The picker saves a choice per project root and language. Global npm and user-only Python directories remain reference locations. Changing runtimes rechecks local dependency markers and may require repeating the registry lookup. Project install and startup results describe the last project test, not a new launch of each environment. A selective install that completes direct library coverage earns half installation credit until full setup is verified. Rescan after changing files, tools or system configuration.
-
-#### Optional hardware requirements
-
-Scout reads OS and CPU restrictions from the root package.json. To specify minimums, add only the relevant keys to a root `scout.json`. For example, a Linux CUDA project could declare
+Scout reads OS and CPU restrictions from the root `package.json`. For additional requirements, add a root `scout.json` with only the fields your project needs. This example describes a Linux project that uses CUDA.
 
 ```json
 {
@@ -326,4 +85,83 @@ Scout reads OS and CPU restrictions from the root package.json. To specify minim
 }
 ```
 
-GPU checks use nvidia-smi, CUDA toolkit checks use nvcc and native library checks use the platform library finder. Missing probe results are unverified. A listening service port indicates reachability only. Scout does not authenticate to databases or validate API keys as part of readiness.
+The agent uses `nvidia-smi` for NVIDIA GPU memory, `nvcc` for the CUDA toolkit and the platform library finder for native libraries. A listening service port alone cannot confirm database credentials or API key validity.
+
+## Run locally
+
+Use **Python 3.12**, **Node.js 22**, npm and Git. The default local setup uses file storage. You can scan projects without Supabase or a Groq key.
+
+### 1. Start the backend
+
+From a Windows PowerShell terminal, run
+
+```powershell
+git clone https://github.com/kartik26099/Scout.git
+cd Scout
+py -3.12 -m venv backend\.venv
+.\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+.\backend\.venv\Scripts\python.exe backend\dev_server.py
+```
+
+On macOS or Linux, use these commands from the cloned repository root.
+
+```bash
+python3.12 -m venv backend/.venv
+backend/.venv/bin/python -m pip install -r backend/requirements.txt
+backend/.venv/bin/python backend/dev_server.py
+```
+
+The [API health check](http://127.0.0.1:8787/health) should return JSON. The backend starts a local agent on port `9877` by default. Stop any agent already using that port before switching between local and hosted Scout.
+
+### 2. Start the frontend
+
+Open another terminal in the repository root.
+
+```sh
+npm --prefix frontend ci
+npm --prefix frontend run dev
+```
+
+Open [http://127.0.0.1:5173](http://127.0.0.1:5173).
+
+### 3. Configure optional features
+
+Create `.env` in the repository root alongside `README.md`. Restart the backend after editing it. Keep secrets out of Git and frontend variables.
+
+| Variable | Purpose |
+| --- | --- |
+| `GITHUB_TOKEN` | Authenticated GitHub API requests when public scans hit rate limits |
+| `GROQ_API_KEY` | Groq analysis and on-demand conflict guidance |
+| `GROQ_MODEL` | Override the configured Groq model |
+| `SCOUT_DATABASE_URL` | Use PostgreSQL instead of local file storage |
+| `AUTO_START_AGENT=0` | Disable automatic local agent startup |
+
+### 4. Run tests and build
+
+From the repository root in PowerShell, run
+
+```powershell
+.\backend\.venv\Scripts\python.exe -m pytest backend/tests -q
+npm --prefix frontend run build
+```
+
+On macOS or Linux, use `backend/.venv/bin/python` for the test command. The optional PostgreSQL integration test requires a disposable database. Never point `SCOUT_TEST_DATABASE_URL` at production.
+
+## Architecture and deployment
+
+```mermaid
+flowchart LR
+    UI["React + TypeScript dashboard"] --> API["FastAPI on Render"]
+    Agent["Python laptop agent"] <-->|Pairing, scans and results| API
+    UI -->|Local install approval| Agent
+    API --> DB["Supabase PostgreSQL"]
+    API --> GH["GitHub API"]
+    API -->|Optional metadata| Registry["PyPI and npm"]
+    API -->|Optional guidance| Groq["Groq"]
+```
+
+Render builds the Vite frontend and serves it alongside the FastAPI backend. The agent runs on the developer’s laptop. The original AWS deployment files remain in the repository for reference.
+
+- **Deploy** using the [Render Blueprint](render.yaml) and [Supabase schema](backend/supabase.sql). See the [deployment guide](RENDER.md) for the session pooler and service configuration. The current repository already includes the migration files.
+- **Check service status** at [`/health`](https://scout-o1vx.onrender.com/health). [`/health/ready`](https://scout-o1vx.onrender.com/health/ready) also performs a read-only session lookup.
+- **Monitor availability** through the [scheduled GitHub Actions workflow](.github/workflows/scout-uptime.yml). Free hosting can still experience cold starts and downtime.
